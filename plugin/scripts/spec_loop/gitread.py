@@ -26,6 +26,7 @@ def run_readonly(args, cwd, timeout=15):
         raise ValueError("git subcommand is not read-only: %r" % (args,))
     _reject_unsafe(args)
     env = dict(os.environ)
+    env.pop("GIT_EXTERNAL_DIFF", None)
     env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
     proc = subprocess.run(
         ["git", *args],

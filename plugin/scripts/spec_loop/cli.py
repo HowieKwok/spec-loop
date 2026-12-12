@@ -7,7 +7,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import common, contract, doctor, gitread, paths, state
+from . import bundle as bundle_mod
+from . import common, contract, doctor, evidence as evidence_mod, gitread, paths
+from . import review as review_mod
+from . import state
 
 
 class CliError(RuntimeError):
@@ -206,6 +209,68 @@ def cmd_contract_show(args, env, stdout):
     return 0
 
 
+def cmd_evidence_list(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    items = evidence_mod.list_items(root, args.limit)
+    if args.json:
+        _print(
+            stdout,
+            {
+                "counts": evidence_mod.summary(root),
+                "items": [
+                    {
+                        "id": item.get("id"),
+                        "kind": item.get("kind"),
+                        "test_id": item.get("test_id"),
+                        "command": item.get("command"),
+                        "outcome": item.get("outcome"),
+                    }
+                    for item in items
+                ],
+            },
+        )
+    else:
+        for item in items:
+            stdout.write(
+                "%s %s %s %s\n"
+                % (item.get("id"), item.get("kind"), item.get("outcome"), item.get("command"))
+            )
+        stdout.flush()
+    return 0
+
+
+def cmd_bundle_build(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = bundle_mod.build(
+        root,
+        context_paths=args.context or (),
+        max_diff=args.max_diff * 1024,
+        max_untracked=args.max_untracked * 1024,
+        max_context=args.max_context * 1024,
+        session_id=env.get("CLAUDE_CODE_SESSION_ID"),
+    )
+    _print(stdout, result)
+    return 0
+
+
+def cmd_review_record(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CliError("cannot read review file: %s" % exc)
+    elif args.stdin_text:
+        text = sys.stdin.read()
+    else:
+        raise CliError("review record requires --file or --stdin")
+    result = review_mod.record(
+        root, text, agent_id=args.agent, session_id=env.get("CLAUDE_CODE_SESSION_ID")
+    )
+    _print(stdout, result)
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="spec-loop")
     parser.add_argument("--cwd", help=argparse.SUPPRESS)
@@ -253,6 +318,31 @@ def build_parser():
     cs.set_defaults(func=cmd_contract_set_red)
     cshow = csub.add_parser("show")
     cshow.set_defaults(func=cmd_contract_show)
+
+    ev = sub.add_parser("evidence", help="evidence operations")
+    evsub = ev.add_subparsers(dest="evidence_command", required=True)
+    evlist = evsub.add_parser("list")
+    evlist.add_argument("--json", action="store_true")
+    evlist.add_argument("--limit", type=int)
+    evlist.set_defaults(func=cmd_evidence_list)
+
+    bun = sub.add_parser("bundle", help="review bundle")
+    bsub = bun.add_subparsers(dest="bundle_command", required=True)
+    bbuild = bsub.add_parser("build")
+    bbuild.add_argument("--context", action="append")
+    bbuild.add_argument("--max-diff", type=int, default=128)
+    bbuild.add_argument("--max-untracked", type=int, default=64)
+    bbuild.add_argument("--max-context", type=int, default=32)
+    bbuild.set_defaults(func=cmd_bundle_build)
+
+    rev = sub.add_parser("review", help="review result")
+    rsub = rev.add_subparsers(dest="review_command", required=True)
+    rrecord = rsub.add_parser("record")
+    source = rrecord.add_mutually_exclusive_group()
+    source.add_argument("--file")
+    source.add_argument("--stdin", dest="stdin_text", action="store_true")
+    rrecord.add_argument("--agent")
+    rrecord.set_defaults(func=cmd_review_record)
     return parser
 
 

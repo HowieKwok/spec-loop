@@ -26,10 +26,18 @@
 - `spec-loop arm/off/clean/status/doctor`：任务建立、失活、清理、紧凑状态、环境诊断。
 - `contract init/confirm/set-red/show`：schema 校验、确认、红证据引用。
 - state/mode/contract 写入、hash、test_files 基线、exclude 集成。
-- CLI 启动器测试；106 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
+- CLI 启动器测试。
+
+### P2b1 bundle/review
+
+- fingerprint：git status -z 路径 + sha256 + HEAD，排除状态目录，重命名记录旧路径。
+- `evidence list --json`：证据摘要。
+- `bundle build`：需求/契约/diff/未跟踪内容/证据/上下文附录；diff 128KiB、未跟踪 64KiB、附录 32KiB、失败输出 8KiB 上限；超限拒绝；review pending + bundle/diff 哈希。
+- `review record`：解析 VERDICT / NEED_CONTEXT / blocker，写 round/context_round/status；2 次 NEED_CONTEXT 后 escalated。
+- 129 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
 
 ### Not yet
 
-- P2b evidence/bundle/review/gate/report/tree。
+- P2b2 gate/report/tree。
 - P3 Hook 矩阵与 Stop 门禁。
 - P4 trusted-change、P4b preflight、P5 task-tree。

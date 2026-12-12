@@ -2,7 +2,7 @@
 
 契约先行、证据门禁的 Claude Code 代码改动插件。
 
-**状态：0.1.0 P2a CLI。** 已有插件/市场骨架、P1 运行时（快速 no-op、锁/队列、errors.log、只读 git），以及 `spec-loop arm/off/clean/status/doctor` 与 `contract init/confirm/set-red/show`。`hooks.json` 仍为空，事件注册在 P3；`bundle/review/gate/report/tree` 在 P2b/P5，`trusted-change`、`preflight`、`task-tree` 仍是占位。不要在生产项目依赖当前版本。
+**状态：0.1.0 P2b1。** 已有插件/市场骨架、P1 运行时（快速 no-op、锁/队列、errors.log、只读 git）、P2a CLI（arm/off/clean/status/doctor、contract），以及 P2b1 的 fingerprint、evidence list、bundle build、review record。`hooks.json` 仍为空，事件注册在 P3；gate/report/tree 在 P2b2/P5，`trusted-change`、`preflight`、`task-tree` 仍是占位。不要在生产项目依赖当前版本。
 
 ## 目标流程
 
@@ -25,7 +25,7 @@ claude plugin list
 
 安装后重载或新开会话。插件安装只复制 `plugin/` 目录；`tests/`、`docs/`、`.git` 留在仓库根。
 
-## CLI（P2a）
+## CLI（P2a/P2b1）
 
 ```bash
 spec-loop arm --goal "任务目标" --session <id>
@@ -36,6 +36,9 @@ spec-loop status --json
 spec-loop doctor
 spec-loop off
 spec-loop clean --yes --remove-exclude
+spec-loop evidence list --json
+spec-loop bundle build --context src/app.py
+spec-loop review record --file review.txt
 ```
 
 `arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。
@@ -62,7 +65,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 106 个测试钉住 P0 骨架、P1 运行时与 P2a CLI：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor 与 CLI 启动器。
+当前 129 个测试钉住 P0 骨架、P1 运行时、P2a CLI 与 P2b1：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review 与 CLI 启动器。
 
 ## 不做什么
 

@@ -1,0 +1,92 @@
+"""P2b1 审查结果落盘：VERDICT / NEED_CONTEXT / round。"""
+
+import re
+import time
+
+from . import state
+from .mode import is_active
+
+VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|BLOCK)\s*$")
+NEED_RE = re.compile(r"^NEED_CONTEXT:\s*(.+)$")
+
+
+class ReviewError(ValueError):
+    pass
+
+
+def parse(text):
+    lines = [line.rstrip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        raise ReviewError("review output is empty")
+    match = VERDICT_RE.match(lines[-1].strip())
+    if not match:
+        raise ReviewError("last non-empty line must be VERDICT: PASS|BLOCK")
+    verdict = match.group(1)
+    need = []
+    blockers = 0
+    for line in lines:
+        need_match = NEED_RE.match(line.strip())
+        if need_match:
+            need.extend(p.strip() for p in need_match.group(1).split(",") if p.strip())
+        parts = [p.strip() for p in line.split("|")]
+        if parts and parts[-1] == "blocker":
+            blockers += 1
+    if verdict == "PASS" and (blockers or need):
+        raise ReviewError("VERDICT: PASS conflicts with blocker/NEED_CONTEXT lines")
+    if verdict == "PASS":
+        status = "pass"
+    elif blockers:
+        status = "block"
+    elif need:
+        status = "need_context"
+    else:
+        status = "block"
+    return {"verdict": verdict, "blockers": blockers, "need_context": need, "status": status}
+
+
+def record(root, text, agent_id=None, session_id=None):
+    pre_mode = state.read_mode(root)
+    if not is_active(pre_mode, session_id or (pre_mode or {}).get("session_id"), project_root=root):
+        raise ReviewError("spec-loop is not active in this project")
+    pre_contract = state.read_contract(root)
+    if not pre_contract or not pre_contract.get("confirmed_at"):
+        raise ReviewError("contract is not confirmed")
+    if pre_contract.get("task_id") != (pre_mode or {}).get("task_id"):
+        raise ReviewError("contract belongs to another task")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise ReviewError("state is busy; retry")
+        pending = state.read_json(root, state.REVIEW)
+        if not pending:
+            raise ReviewError("review.json not found; run bundle build first")
+        if pending.get("status") == "escalated":
+            raise ReviewError("review is already escalated")
+        if pending.get("status") != "pending":
+            raise ReviewError("review.json is not pending")
+        mode = state.read_mode(root)
+        contract = state.read_contract(root)
+        if not is_active(mode, session_id or (mode or {}).get("session_id"), project_root=root):
+            raise ReviewError("spec-loop is not active in this project")
+        if not contract or not contract.get("confirmed_at"):
+            raise ReviewError("contract is not confirmed")
+        if contract.get("task_id") != (mode or {}).get("task_id"):
+            raise ReviewError("contract belongs to another task")
+        if pending.get("task_id") and pending["task_id"] != (mode or {}).get("task_id"):
+            raise ReviewError("review belongs to another task")
+
+        result = parse(text)
+        review = dict(pending)
+        review["verdict"] = result["verdict"]
+        review["blockers"] = result["blockers"]
+        review["need_context"] = result["need_context"]
+        review["status"] = result["status"]
+        if result["status"] == "need_context":
+            review["context_round"] = int(pending.get("context_round") or 0) + 1
+            if review["context_round"] >= 2:
+                review["status"] = "escalated"
+        if agent_id:
+            review["agent_id"] = agent_id
+        review["updated_at"] = time.time()
+        review["revision"] = int(pending.get("revision") or 0) + 1
+        state.store(root).write(state.REVIEW, review)
+        return review
