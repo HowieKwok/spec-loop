@@ -1,0 +1,17 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "python -c \"import sys; sys.exit(3)\"",
+    "description": "Run python command that exits with code 3"
+  },
+  "tool_use_id": "<TOOL_USE_ID>"
+}

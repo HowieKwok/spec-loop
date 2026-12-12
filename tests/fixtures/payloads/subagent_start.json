@@ -1,0 +1,9 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "agent_id": "<AGENT_ID>",
+  "agent_type": "probe:probe-agent",
+  "hook_event_name": "SubagentStart"
+}

@@ -1,0 +1,25 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "ls \"$CLAUDE_PLUGIN_ROOT\" 2>/dev/null; echo \"---\"; ls \"<PROJECT>\" 2>/dev/null",
+    "description": "定位 probe hook 脚本"
+  },
+  "tool_response": {
+    "stdout": "probe-raw.jsonl\nseed.txt\n---\nprobe-raw.jsonl\nseed.txt",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "<TOOL_USE_ID>",
+  "duration_ms": 186
+}

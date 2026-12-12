@@ -1,0 +1,73 @@
+"""P0 启动器：任意 stdin 都必须只输出一个 JSON 对象，并 fail-open 退出 0。"""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "plugin" / "scripts"
+ENTRY = SCRIPTS / "spec_loop_hook.py"
+SH_HOOK = SCRIPTS / "spec-loop-hook"
+CMD_HOOK = SCRIPTS / "spec-loop-hook.cmd"
+
+
+def run(argv, data, env=None):
+    return subprocess.run(
+        argv,
+        input=data,
+        capture_output=True,
+        timeout=30,
+        env=env,
+    )
+
+
+class PythonEntryTest(unittest.TestCase):
+    def test_any_input_is_one_empty_json(self):
+        cases = [b"", b"{}", b"not json", b"\xff\xfe", b'{"hook_event_name":"Stop"}']
+        for data in cases:
+            proc = run([sys.executable, str(ENTRY), "hook"], data)
+            self.assertEqual(proc.returncode, 0, (data, proc.stderr))
+            self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {}, data)
+
+
+@unittest.skipUnless(shutil.which("sh"), "sh not available")
+class ShellLauncherTest(unittest.TestCase):
+    def test_hook_launcher_returns_empty_json(self):
+        proc = run(["sh", str(SH_HOOK)], b'{"hook_event_name":"SessionStart"}\n')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
+
+    def test_no_python_still_returns_empty_json(self):
+        env = dict(os.environ)
+        env["PATH"] = "/usr/bin:/bin"
+        proc = run(["sh", str(SH_HOOK)], b'{"hook_event_name":"SessionStart"}\n', env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("cmd"), "cmd.exe not available")
+class CmdLauncherTest(unittest.TestCase):
+    def test_cmd_file_is_ascii_and_crlf(self):
+        data = CMD_HOOK.read_bytes()
+        self.assertTrue(data.isascii(), "cmd launcher must be ASCII-only")
+        self.assertIn(b"\r\n", data, "cmd launcher must use CRLF")
+
+    def test_hook_launcher_returns_empty_json(self):
+        proc = run(["cmd.exe", "/c", str(CMD_HOOK)], b'{"hook_event_name":"SessionStart"}\n')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
+
+    def test_no_python_still_returns_empty_json(self):
+        env = dict(os.environ)
+        env["PATH"] = r"C:\Windows\System32"
+        proc = run(["cmd.exe", "/c", str(CMD_HOOK)], b'{"hook_event_name":"SessionStart"}\n', env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

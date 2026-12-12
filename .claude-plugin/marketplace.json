@@ -1,0 +1,14 @@
+{
+  "name": "spec-loop",
+  "owner": {
+    "name": "spec-loop contributors"
+  },
+  "description": "Spec-loop: contract-first, evidence-gated code changes for Claude Code.",
+  "plugins": [
+    {
+      "name": "spec-loop",
+      "source": "./plugin",
+      "description": "Contract, red evidence, scoped implementation, independent adversarial review, and an evidence gate."
+    }
+  ]
+}

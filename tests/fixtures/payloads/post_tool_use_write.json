@@ -1,0 +1,26 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "<PROJECT>\\probe.txt",
+    "content": "hello"
+  },
+  "tool_response": {
+    "type": "create",
+    "filePath": "<PROJECT>\\probe.txt",
+    "content": "hello",
+    "structuredPatch": [],
+    "originalFile": null,
+    "userModified": false
+  },
+  "tool_use_id": "<TOOL_USE_ID>",
+  "duration_ms": 40
+}

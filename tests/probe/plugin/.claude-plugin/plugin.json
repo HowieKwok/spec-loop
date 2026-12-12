@@ -1,0 +1,10 @@
+{
+  "name": "probe",
+  "displayName": "Spec Loop Probe",
+  "version": "0.0.1",
+  "description": "Temporary hook probe for spec-loop P0; not shipped.",
+  "author": {
+    "name": "spec-loop contributors"
+  },
+  "license": "MIT"
+}

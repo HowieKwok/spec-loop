@@ -1,0 +1,19 @@
+{
+  "name": "spec-loop",
+  "displayName": "Spec Loop",
+  "version": "0.1.0",
+  "description": "Contract-first, evidence-gated code changes with plugin-level hooks.",
+  "author": {
+    "name": "spec-loop contributors"
+  },
+  "repository": "https://github.com/HowieKwok/spec-loop",
+  "license": "MIT",
+  "keywords": [
+    "contract",
+    "review",
+    "hooks",
+    "evidence",
+    "task-tree"
+  ],
+  "commands": "./commands/"
+}

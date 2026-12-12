@@ -1,0 +1,29 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "agent_id": "<AGENT_ID>",
+  "agent_type": "probe:probe-agent",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "<PROJECT>\\probe.txt"
+  },
+  "tool_response": {
+    "type": "text",
+    "file": {
+      "filePath": "<PROJECT>\\probe.txt",
+      "content": "hello",
+      "numLines": 1,
+      "startLine": 1,
+      "totalLines": 1
+    }
+  },
+  "tool_use_id": "<TOOL_USE_ID>",
+  "duration_ms": 8
+}

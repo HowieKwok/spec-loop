@@ -1,0 +1,26 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Glob",
+  "tool_input": {
+    "pattern": "**/probe_hook.py",
+    "path": "<HOME>"
+  },
+  "tool_response": {
+    "filenames": [],
+    "durationMs": 13607,
+    "numFiles": 0,
+    "truncated": false,
+    "totalMatches": 0,
+    "countIsComplete": true
+  },
+  "tool_use_id": "<TOOL_USE_ID>",
+  "duration_ms": 13607
+}

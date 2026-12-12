@@ -1,0 +1,15 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": true,
+  "last_assistant_message": "回复已按要求输出：`FIRST`\n\n但 Stop hook 报错 `probe stop block`，拦截了停止操作，本轮无法结束。该 hook 未给出可执行的具体要求，我这边没有可处理的后续动作。",
+  "background_tasks": [],
+  "session_crons": []
+}

@@ -1,0 +1,38 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Run probe subagent",
+    "prompt": "Use the Read tool to read probe.txt, then reply OK.",
+    "subagent_type": "probe:probe-agent",
+    "run_in_background": false
+  },
+  "tool_response": {
+    "status": "completed",
+    "agentId": "<AGENT_ID>",
+    "agentType": "probe:probe-agent",
+    "toolsUsed": [
+      "Read"
+    ],
+    "content": [
+      {
+        "type": "text",
+        "text": "<tools-used-before-summary>Read</tools-used-before-summary>\n"
+      },
+      {
+        "type": "text",
+        "text": "OK"
+      }
+    ]
+  },
+  "tool_use_id": "<TOOL_USE_ID>",
+  "duration_ms": 1810
+}

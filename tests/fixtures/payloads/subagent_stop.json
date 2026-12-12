@@ -1,0 +1,18 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "permission_mode": "bypassPermissions",
+  "agent_id": "<AGENT_ID>",
+  "agent_type": "probe:probe-agent",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_transcript_path": "<TRANSCRIPT>",
+  "last_assistant_message": "OK",
+  "background_tasks": [],
+  "session_crons": []
+}

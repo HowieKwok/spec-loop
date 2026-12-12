@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.venv/
+
+# Local state and logs
+.claude/state/
+*.log
+
+# Build artifacts
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
