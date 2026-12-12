@@ -34,7 +34,7 @@
 - `evidence list --json`：证据摘要。
 - `bundle build`：需求/契约/diff/未跟踪内容/证据/上下文附录；diff 128KiB、未跟踪 64KiB、附录 32KiB、失败输出 8KiB 上限；超限拒绝；review pending + bundle/diff 哈希。
 - `review record`：解析 VERDICT / NEED_CONTEXT / blocker，写 round/context_round/status；2 次 NEED_CONTEXT 后 escalated。
-- 129 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
+- 143 个测试（2 个 POSIX 权限测试 + 1 个 FIFO 测试在 Windows 跳过）。
 
 ### Not yet
 

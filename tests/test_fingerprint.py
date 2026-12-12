@@ -1,5 +1,7 @@
 """P2b1 指纹：status -z 解析、状态目录过滤、路径+sha+HEAD。"""
 
+import hashlib
+import os
 import pathlib
 import sys
 import tempfile
@@ -31,6 +33,24 @@ class FingerprintTest(unittest.TestCase):
         self.assertIsInstance(entries, list)
         for entry in entries:
             self.assertFalse(fingerprint.is_state_path(entry["path"]), entry)
+
+    def test_symlink_hash_does_not_read_target(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            outside = root.parent / "spec-loop-fp-secret.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            try:
+                (root / "link.txt").symlink_to(outside)
+            except OSError:
+                outside.unlink()
+                self.skipTest("symlink not available")
+            digest = fingerprint.file_sha256(root, "link.txt")
+            target = os.readlink(root / "link.txt")
+            self.assertEqual(digest, hashlib.sha256(target.encode("utf-8")).hexdigest())
+            self.assertNotEqual(
+                digest, hashlib.sha256(b"secret\n").hexdigest()
+            )
+            outside.unlink()
 
     def test_code_fingerprint_hashes_and_head(self):
         with tempfile.TemporaryDirectory() as d:

@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 
 from . import gitread
@@ -47,18 +48,23 @@ def file_sha256(root, rel):
             return hashlib.sha256(os.readlink(path).encode("utf-8")).hexdigest()
         except OSError:
             return "<unreadable>"
-    if not path.exists():
+    try:
+        st = path.lstat()
+    except OSError:
         return "<missing>"
-    if path.is_dir():
+    if stat.S_ISDIR(st.st_mode):
         return "<dir>"
+    if not stat.S_ISREG(st.st_mode):
+        return "<non-regular>"
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return "<unreadable>"
 
 
-def code_fingerprint(root):
-    entries = changed_entries(root)
+def code_fingerprint(root, entries=None):
+    if entries is None:
+        entries = changed_entries(root)
     files = {}
     for entry in entries:
         files[entry["path"]] = file_sha256(root, entry["path"])

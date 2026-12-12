@@ -71,6 +71,7 @@ TASK_FILES = (
     AUDIT,
     REQUIREMENT,
     REPORT,
+    "review-bundle.md",
     "ownership.json",
     "fingerprints.json",
 )

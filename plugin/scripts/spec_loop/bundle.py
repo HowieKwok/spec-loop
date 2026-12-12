@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import re
+import stat
 import time
 from pathlib import Path, PurePosixPath
 
@@ -71,6 +73,12 @@ def _read_text(root, rel):
         except OSError:
             return "<unreadable symlink>"
     try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return "<non-regular file>"
+    try:
         data = path.read_bytes()
     except OSError:
         return None
@@ -79,8 +87,23 @@ def _read_text(root, rel):
     return data.decode("utf-8", errors="replace")
 
 
-def _context_files(root, paths):
-    changed = {os.path.normcase(entry["path"]) for entry in fingerprint.changed_entries(root)}
+def _fence(text):
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _label(value):
+    # 反引号替换为形似字符，避免提前闭合 inline code span。
+    return (
+        str(value)
+        .replace("`", "ˋ")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+
+
+def _context_files(root, paths, entries):
+    changed = {os.path.normcase(entry["path"]) for entry in entries}
     root_real = Path(root).resolve()
     out = []
     for rel in sorted(_context_paths(paths)):
@@ -90,7 +113,12 @@ def _context_files(root, paths):
             real_rel = real.relative_to(root_real).as_posix()
         except (OSError, ValueError):
             raise BundleError("context path escapes project: %s" % rel)
-        if fingerprint.is_state_path(real_rel) or os.path.normcase(real_rel) in changed:
+        real_parts = [part.casefold() for part in PurePosixPath(real_rel).parts]
+        if (
+            ".git" in real_parts
+            or fingerprint.is_state_path(real_rel)
+            or os.path.normcase(real_rel) in changed
+        ):
             raise BundleError("context file is changed or state: %s" % rel)
         if not real.is_file():
             raise BundleError("context path is not a file: %s" % rel)
@@ -178,6 +206,8 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             raise BundleError("contract must be confirmed before bundle build")
         if contract.get("task_id") != (mode or {}).get("task_id"):
             raise BundleError("contract belongs to another task")
+        if contract.get("hash") != state.contract_hash(contract):
+            raise BundleError("contract hash mismatch")
         if contract.get("confirmed_hash") and contract["confirmed_hash"] != contract.get("hash"):
             raise BundleError("contract confirmed_hash mismatch")
         requirement = state.store(root).path(state.REQUIREMENT)
@@ -197,10 +227,17 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
         untracked_parts = []
         untracked_bytes = 0
         for entry in untracked:
+            try:
+                size = Path(root, entry["path"]).lstat().st_size
+            except OSError:
+                size = 0
+            if untracked_bytes + size > max_untracked:
+                raise BundleError("untracked content exceeds %d bytes; split the task" % max_untracked)
             content = _read_text(root, entry["path"])
             if content is None:
                 raise BundleError("cannot read untracked file: %s" % entry["path"])
-            body = "### %s\n\n```text\n%s\n```\n\n" % (entry["path"], content)
+            fence = _fence(content)
+            body = "### %s\n\n%s text\n%s\n%s\n\n" % (_label(entry["path"]), fence, content, fence)
             untracked_bytes += len(body.encode("utf-8"))
             if untracked_bytes > max_untracked:
                 raise BundleError("untracked content exceeds %d bytes; split the task" % max_untracked)
@@ -208,8 +245,15 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
 
         context_parts = []
         context_bytes = 0
-        for rel, content, digest in _context_files(root, context_paths):
-            body = "### %s\n\nsha256: `%s`\n\n```text\n%s\n```\n\n" % (rel, digest, content)
+        for rel, content, digest in _context_files(root, context_paths, entries):
+            fence = _fence(content)
+            body = "### %s\n\nsha256: `%s`\n\n%s text\n%s\n%s\n\n" % (
+                _label(rel),
+                digest,
+                fence,
+                content,
+                fence,
+            )
             context_bytes += len(body.encode("utf-8"))
             if context_bytes > max_context:
                 raise BundleError(
@@ -220,29 +264,52 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
 
         changed_list = "\n".join(
             "- `%s` %s%s"
-            % (entry["path"], entry["status"], (" <- " + entry["old"]) if entry.get("old") else "")
+            % (
+                _label(entry["path"]),
+                entry["status"],
+                (" <- " + _label(entry["old"])) if entry.get("old") else "",
+            )
             for entry in entries
         )
+        requirement_body = requirement_text.rstrip("\n")
+        contract_body = json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True)
+        evidence_body = evidence.bundle_text(root)
         parts = [
             "# Review Bundle\n\n## 需求\n\n",
-            requirement_text.rstrip("\n"),
-            "\n\n## 契约\n\n```json\n",
-            json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True),
-            "\n```\n\n## 变更文件\n\n",
+            _fence(requirement_body),
+            " text\n",
+            requirement_body,
+            "\n",
+            _fence(requirement_body),
+            "\n\n## 契约\n\n",
+            _fence(contract_body),
+            " json\n",
+            contract_body,
+            "\n",
+            _fence(contract_body),
+            "\n\n## 变更文件\n\n",
             changed_list or "(none)",
-            "\n\n## git diff HEAD\n\n```diff\n",
+            "\n\n## git diff HEAD\n\n",
+            _fence(diff),
+            " diff\n",
             diff,
-            "\n```\n\n## 未跟踪文件\n\n",
+            "\n",
+            _fence(diff),
+            "\n\n## 未跟踪文件\n\n",
             "".join(untracked_parts) or "(none)\n\n",
             "## 测试证据\n\n",
-            evidence.bundle_text(root),
-            "## 上下文附录\n\n",
+            _fence(evidence_body),
+            " text\n",
+            evidence_body,
+            "\n",
+            _fence(evidence_body),
+            "\n\n## 上下文附录\n\n",
             "".join(context_parts) or "(none)\n",
         ]
         text = "".join(parts)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         target = state.store(root).path("review-bundle.md")
-        fp = fingerprint.code_fingerprint(root)
+        fp = fingerprint.code_fingerprint(root, entries=entries)
         large = max_diff > DEFAULT_DIFF or max_untracked > DEFAULT_UNTRACKED or max_context > DEFAULT_CONTEXT
         review = _plan_review(
             root, mode.get("task_id"), fp["diff_sha256"], digest, len(text.encode("utf-8")), large

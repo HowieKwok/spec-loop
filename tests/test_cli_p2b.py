@@ -111,11 +111,27 @@ class CliP2bTest(unittest.TestCase):
         self.assertEqual(data["counts"]["pass"], 1)
         self.assertEqual(data["items"][0]["id"], "e1")
 
+        code, _, _ = self.call(["evidence", "list", "--json", "--limit", "-1"])
+        self.assertEqual(code, 2)
+        code, out, err = self.call(["evidence", "list", "--json", "--limit", "0"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["items"], [])
+
     def test_bundle_requires_confirmed_contract(self):
         self.call(["arm", "--goal", "bundle", "--json"])
         code, _, err = self.call(["bundle", "build"])
         self.assertEqual(code, 2)
         self.assertIn("contract", err)
+
+    def test_takeover_archives_bundle(self):
+        self.prepare()
+        code, out, err = self.call(["bundle", "build"])
+        self.assertEqual(code, 0, err)
+        first = state.read_mode(self.root)
+        code, _, err = self.call(["arm", "--goal", "second", "--takeover", "--json"])
+        self.assertEqual(code, 0, err)
+        archive = state_dir(self.root) / "archive" / first["task_id"]
+        self.assertTrue((archive / "review-bundle.md").exists())
 
     def test_unarmed_bundle_and_review_do_not_create_state(self):
         code, _, err = self.call(["bundle", "build"])

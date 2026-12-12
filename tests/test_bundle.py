@@ -1,6 +1,7 @@
 """P2b1 审查包：内容、上限、review pending。"""
 
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -154,6 +155,123 @@ class BundleTest(unittest.TestCase):
             with p1, p2:
                 with self.assertRaises(ValueError):
                     bundle.build(root)
+            self.assertFalse((state.state_dir(root) / "review-bundle.md").exists())
+            self.assertFalse((state.state_dir(root) / "review.json").exists())
+
+    def test_confirmed_hash_is_recomputed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            value = state.read_contract(root)
+            value["allowed_paths"] = ["other/**"]
+            state.store(root).write(state.CONTRACT, value)
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                with self.assertRaises(bundle.BundleError):
+                    bundle.build(root)
+
+    def test_confirmed_hash_mismatch_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            value = state.read_contract(root)
+            value["allowed_paths"] = ["other/**"]
+            state.write_contract(root, value)
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                with self.assertRaises(bundle.BundleError):
+                    bundle.build(root)
+
+    def test_review_write_failure_restores_old_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                bundle.build(root)
+            target = state.state_dir(root) / "review-bundle.md"
+            old = target.read_bytes()
+            review_path = state.state_dir(root) / "review.json"
+            old_review = review_path.read_bytes()
+            with p1, p2, mock.patch.object(
+                state.Store, "write", side_effect=RuntimeError("disk")
+            ):
+                with self.assertRaises(RuntimeError):
+                    bundle.build(root)
+            self.assertEqual(target.read_bytes(), old)
+            self.assertEqual(review_path.read_bytes(), old_review)
+
+    def test_untracked_limit_is_rejected_before_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            (root / "big.txt").write_text("x" * (70 * 1024), encoding="utf-8")
+            p1, p2 = self.fake_git(status="?? big.txt\0")
+            with p1, p2, mock.patch.object(
+                bundle, "_read_text", side_effect=AssertionError("must not read")
+            ):
+                with self.assertRaises(bundle.BundleError):
+                    bundle.build(root, max_untracked=1024)
+            self.assertFalse((state.state_dir(root) / "review-bundle.md").exists())
+
+    def test_label_escapes_backtick_and_newline(self):
+        label = bundle._label("a`b\nc\rd")
+        self.assertNotIn("`", label)
+        self.assertIn("\\n", label)
+        self.assertIn("\\r", label)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "mkfifo not available")
+    def test_non_regular_untracked_is_placeholder(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            os.mkfifo(root / "pipe")
+            p1, p2 = self.fake_git(status="?? pipe\0")
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("<non-regular file>", text)
+
+    def test_changed_entries_called_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            p1, p2 = self.fake_git()
+            original = bundle.fingerprint.changed_entries
+            calls = []
+
+            def counted(_root):
+                calls.append(1)
+                return original(_root)
+
+            with p1, p2, mock.patch.object(bundle.fingerprint, "changed_entries", counted):
+                bundle.build(root)
+            self.assertEqual(len(calls), 1)
+
+    def test_context_git_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            (root / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+            try:
+                (root / "ctx-git").symlink_to(root / ".git" / "config")
+            except OSError:
+                self.skipTest("symlink not available")
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                with self.assertRaises(bundle.BundleError):
+                    bundle.build(root, context_paths=["ctx-git"])
+
+    def test_fence_injection_is_contained(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            (root / "note.txt").write_text("```\n## forged\n", encoding="utf-8")
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("```` text", text)
 
     def test_context_state_and_changed_are_rejected(self):
         with tempfile.TemporaryDirectory() as d:
@@ -165,6 +283,17 @@ class BundleTest(unittest.TestCase):
                     bundle.build(root, context_paths=[".claude/state/spec-loop/mode.json"])
                 with self.assertRaises(bundle.BundleError):
                     bundle.build(root, context_paths=["a.py"])
+            outside = root.parent / "spec-loop-context-secret.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            try:
+                (root / "ctx-link.py").symlink_to(outside)
+            except OSError:
+                outside.unlink()
+                self.skipTest("symlink not available")
+            with p1, p2:
+                with self.assertRaises(bundle.BundleError):
+                    bundle.build(root, context_paths=["ctx-link.py"])
+            outside.unlink()
 
     def test_untracked_symlink_is_not_followed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -205,6 +334,19 @@ class BundleTest(unittest.TestCase):
             )
             self.assertEqual(second["status"], "escalated")
             self.assertEqual(second["context_round"], 2)
+
+    def test_review_write_failure_rolls_back_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            p1, p2 = self.fake_git()
+            with p1, p2, mock.patch.object(
+                state.Store, "write", side_effect=RuntimeError("disk")
+            ):
+                with self.assertRaises(RuntimeError):
+                    bundle.build(root)
+            self.assertFalse((state.state_dir(root) / "review-bundle.md").exists())
+            self.assertFalse((state.state_dir(root) / "review.json").exists())
 
     def test_round_limit_escalates(self):
         with tempfile.TemporaryDirectory() as d:

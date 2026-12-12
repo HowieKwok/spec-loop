@@ -65,7 +65,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 129 个测试钉住 P0 骨架、P1 运行时、P2a CLI 与 P2b1：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review 与 CLI 启动器。
+当前 143 个测试钉住 P0 骨架、P1 运行时、P2a CLI 与 P2b1：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review 与 CLI 启动器。
 
 ## 不做什么
 

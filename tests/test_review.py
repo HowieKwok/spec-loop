@@ -73,6 +73,27 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["round"], 1)
 
+    def test_record_requires_pending_review(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_active(root)
+            with self.assertRaises(review.ReviewError):
+                review.record(root, "VERDICT: PASS\n", session_id="s")
+            for status in ("escalated", "pass"):
+                state.store(root).write(
+                    state.REVIEW,
+                    {
+                        "schema_version": 1,
+                        "round": 1,
+                        "context_round": 0,
+                        "status": status,
+                        "bundle_sha256": "x",
+                        "diff_sha256": "y",
+                    },
+                )
+                with self.assertRaises(review.ReviewError):
+                    review.record(root, "VERDICT: PASS\n", session_id="s")
+
     def test_need_context_escalates_after_two(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
