@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
 
+from spec_loop import gitread  # noqa: E402
 from spec_loop.gitread import run_readonly, toplevel  # noqa: E402
 from spec_loop.rules import classify_command, classify_git  # noqa: E402
 
@@ -65,6 +66,10 @@ class RulesTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError, msg=args):
                 run_readonly(args, ROOT)
+
+    def test_real_repo_head_and_status_are_read_only(self):
+        self.assertEqual(len(gitread.head(ROOT)), 40)
+        self.assertIsInstance(gitread.status_lines(ROOT), list)
 
 
 if __name__ == "__main__":

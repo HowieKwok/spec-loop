@@ -1,0 +1,239 @@
+"""P2a 状态文件：mode/contract/evidence 的读写与哈希。"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import time
+import uuid
+from pathlib import Path
+
+from .mode import is_active
+from .paths import state_dir
+from .store import Store
+
+MODE = "mode.json"
+CONTRACT = "contract.json"
+EVIDENCE = "evidence.jsonl"
+REVIEW = "review.json"
+GATE = "gate.json"
+TREE = "tree.json"
+AUDIT = "audit.json"
+REQUIREMENT = "requirement.md"
+REPORT = "report.md"
+
+
+def now():
+    return time.time()
+
+
+def new_task_id():
+    return uuid.uuid4().hex[:16]
+
+
+def store(root):
+    return Store(state_dir(root))
+
+
+def ensure_state(root):
+    directory = state_dir(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.chmod(0o700)
+    except OSError:
+        pass
+    return directory
+
+
+def write_requirement(root, text):
+    ensure_state(root)
+    target = store(root).path(REQUIREMENT)
+    tmp = target + ".%d.tmp" % os.getpid()
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, target)
+    return target
+
+
+TASK_FILES = (
+    CONTRACT,
+    EVIDENCE,
+    REVIEW,
+    GATE,
+    TREE,
+    AUDIT,
+    REQUIREMENT,
+    REPORT,
+    "ownership.json",
+    "fingerprints.json",
+)
+
+
+def archive_task(root):
+    """新任务开始前归档旧任务文件，避免继承旧契约/证据。"""
+    directory = state_dir(root)
+    if not directory.exists():
+        return None
+    mode = read_mode(root) or {}
+    raw = str(mode.get("task_id") or ("old-%d" % int(time.time())))
+    task_id = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64] or ("old-%d" % int(time.time()))
+    targets = [directory / name for name in TASK_FILES if (directory / name).exists()]
+    for extra in ("queue", "logs"):
+        if (directory / extra).exists():
+            targets.append(directory / extra)
+    if not targets:
+        return None
+    archive = directory / "archive" / str(task_id)
+    archive.mkdir(parents=True, exist_ok=True)
+    for target in targets:
+        destination = archive / target.name
+        if destination.exists():
+            destination = archive / ("%s.%d" % (target.name, int(time.time())))
+        shutil.move(str(target), str(destination))
+    return archive
+
+
+def new_mode(root, kind, session_id, head):
+    at = now()
+    return {
+        "schema_version": 1,
+        "active": True,
+        "kind": kind,
+        "task_id": new_task_id(),
+        "project_root": str(Path(root).resolve()),
+        "session_id": session_id,
+        "created_at": at,
+        "updated_at": at,
+        "expires_at": at + 12 * 3600,
+        "baseline_head": head,
+        "revision": 1,
+    }
+
+
+def read_mode(root):
+    value = store(root).read(MODE)
+    return value if isinstance(value, dict) else None
+
+
+def write_mode(root, mode):
+    ensure_state(root)
+    mode["revision"] = int(mode.get("revision") or 0) + 1
+    mode["updated_at"] = now()
+    store(root).write(MODE, mode)
+    return mode
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+_HASH_EXCLUDED = (
+    "hash",
+    "confirmed_hash",
+    "confirmed_at",
+    "test_files_baseline",
+    "phase",
+    "red_evidence_id",
+    "revision",
+    "updated_at",
+    "schema_version",
+    "task_id",
+    "baseline_head",
+)
+
+
+def contract_hash(contract):
+    body = {k: v for k, v in contract.items() if k not in _HASH_EXCLUDED}
+    return hashlib.sha256(canonical(body).encode("utf-8")).hexdigest()
+
+
+def read_contract(root):
+    value = store(root).read(CONTRACT)
+    return value if isinstance(value, dict) else None
+
+
+def write_contract(root, contract):
+    ensure_state(root)
+    contract["revision"] = int(contract.get("revision") or 0) + 1
+    contract["updated_at"] = now()
+    contract["hash"] = contract_hash(contract)
+    store(root).write(CONTRACT, contract)
+    return contract
+
+
+def file_sha256(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_files_baseline(root, contract):
+    out = {}
+    for rel in contract.get("test_files", []):
+        path = Path(root) / rel
+        out[rel] = file_sha256(path)
+    return out
+
+
+def read_evidence(root):
+    return store(root).read_lines(EVIDENCE)
+
+
+def read_json(root, name):
+    value = store(root).read(name)
+    return value if isinstance(value, dict) else None
+
+
+def status_summary(root):
+    mode = read_mode(root) or {}
+    contract = read_contract(root) or {}
+    evidence = read_evidence(root)
+    counts = {"pass": 0, "fail": 0, "unknown": 0}
+    for item in evidence:
+        outcome = item.get("outcome")
+        if outcome in counts:
+            counts[outcome] += 1
+    review = read_json(root, REVIEW) or {}
+    gate = read_json(root, GATE) or {}
+    tree = read_json(root, TREE) or {}
+    nodes = tree.get("nodes") if isinstance(tree.get("nodes"), list) else []
+    node_counts = {}
+    for node in nodes:
+        if isinstance(node, dict):
+            status = node.get("status", "unknown")
+            node_counts[status] = node_counts.get(status, 0) + 1
+    effective = is_active(
+        mode, mode.get("session_id") if mode else None, project_root=root
+    ) if mode else False
+    return {
+        "active": effective,
+        "kind": mode.get("kind"),
+        "task_id": mode.get("task_id"),
+        "project_root": mode.get("project_root"),
+        "session_id": mode.get("session_id"),
+        "phase": contract.get("phase"),
+        "goal": contract.get("goal"),
+        "allowed_paths": len(contract.get("allowed_paths", [])),
+        "test_commands": len(contract.get("test_commands", [])),
+        "evidence": counts,
+        "review": {
+            "status": review.get("status"),
+            "round": review.get("round"),
+            "context_round": review.get("context_round"),
+            "need_context": review.get("need_context", []),
+        },
+        "gate": {
+            "result": gate.get("result"),
+            "needs_user_decision": gate.get("needs_user_decision"),
+        },
+        "tree": {"nodes": len(nodes), "status": node_counts},
+    }

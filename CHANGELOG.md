@@ -21,8 +21,15 @@
 - 只读 git 白名单：拒绝写子命令与危险选项，设置 `GIT_OPTIONAL_LOCKS=0`。
 - 78 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
 
+### P2a CLI
+
+- `spec-loop arm/off/clean/status/doctor`：任务建立、失活、清理、紧凑状态、环境诊断。
+- `contract init/confirm/set-red/show`：schema 校验、确认、红证据引用。
+- state/mode/contract 写入、hash、test_files 基线、exclude 集成。
+- CLI 启动器测试；106 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
+
 ### Not yet
 
-- P2 CLI（arm/contract/bundle/gate/tree/doctor）。
+- P2b evidence/bundle/review/gate/report/tree。
 - P3 Hook 矩阵与 Stop 门禁。
 - P4 trusted-change、P4b preflight、P5 task-tree。

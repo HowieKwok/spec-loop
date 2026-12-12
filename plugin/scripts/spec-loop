@@ -1,5 +1,5 @@
 #!/bin/sh
-# spec-loop CLI 启动器（P1 占位）。
+# spec-loop CLI 启动器（P2a）。
 set -u
 umask 077
 
@@ -15,17 +15,32 @@ fi
 export PYTHONUTF8=1
 export MSYS_NO_PATHCONV=1
 
-for py in "${SPEC_LOOP_PYTHON:-}" python3 python py; do
-  [ -n "$py" ] || continue
+if [ -n "${SPEC_LOOP_PYTHON:-}" ]; then
+  p=$(command -v "$SPEC_LOOP_PYTHON" 2>/dev/null) || { printf 'spec-loop: no Python 3 found\n' >&2; exit 1; }
+  case "$p" in
+    *WindowsApps*) printf 'spec-loop: no Python 3 found\n' >&2; exit 1 ;;
+  esac
+  exec "$p" "$dir/spec_loop_hook.py" cli "$@"
+fi
+
+probe='import sys; sys.exit(sys.version_info < (3,10))'
+for py in python3 python; do
   p=$(command -v "$py" 2>/dev/null) || continue
   case "$p" in
     *WindowsApps*) continue ;;
   esac
-  if [ "$py" = "py" ]; then
-    exec "$p" -3 "$dir/spec_loop_hook.py" cli "$@"
-  fi
+  "$p" -E -S -c "$probe" </dev/null >/dev/null 2>&1 || continue
   exec "$p" "$dir/spec_loop_hook.py" cli "$@"
 done
 
-printf 'spec-loop: no Python 3 found\n' >&2
+if p=$(command -v py 2>/dev/null); then
+  case "$p" in
+    *WindowsApps*) p= ;;
+  esac
+  if [ -n "$p" ] && py -3 -E -S -c "$probe" </dev/null >/dev/null 2>&1; then
+    exec py -3 "$dir/spec_loop_hook.py" cli "$@"
+  fi
+fi
+
+printf 'spec-loop: no Python 3.10+ found\n' >&2
 exit 1

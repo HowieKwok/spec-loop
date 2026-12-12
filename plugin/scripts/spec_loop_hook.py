@@ -1,6 +1,6 @@
-"""spec-loop 入口：Hook 分发器与 CLI 占位。
+"""spec-loop 入口：Hook 分发器与 CLI。
 
-P1 接运行时；CLI 命令仍在 P2。
+Hook 走 P1 运行时；CLI 走 P2a cli。
 """
 
 import sys
@@ -46,9 +46,18 @@ def _fail_open():
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "cli":
-        sys.stdout.write("spec-loop P1: CLI not implemented yet\n")
-        sys.stdout.flush()
-        return 0
+        try:
+            from spec_loop.cli import main as cli_main
+        except Exception:
+            try:
+                from spec_loop.common import record_error
+
+                record_error()
+            except Exception:
+                pass
+            sys.stderr.write("spec-loop: CLI import failed (see errors.log)\n")
+            return 1
+        return cli_main(argv[1:])
     try:
         from spec_loop.runtime import main as runtime_main
     except Exception:

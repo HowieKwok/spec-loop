@@ -31,14 +31,13 @@ def main():
     evidence = (STATE / "evidence.json").read_text(encoding="utf-8")
     status = run(["git", "status", "--porcelain=v1", "-uall"]).stdout
     diff = run(["git", "diff", "HEAD", "--", "."]).stdout
+    goal = json.loads(contract).get("goal", "")
 
     parts = [
-        "# P0 Review Bundle\n\n",
+        "# Review Bundle\n\n",
         "## 需求\n\n",
-        "实施 spec-loop 插件 P0：插件/市场骨架、最小 fail-open Hook 入口、结构测试、"
-        "真实 Hook payload 探针与 verified-behaviour 文档。不实现 P1+ 的锁/队列、CLI、"
-        "门禁、任务树；不改 Fluxen；不做 git 写操作。\n\n",
-        "## 契约\n\n```json\n",
+        goal,
+        "\n\n## 契约\n\n```json\n",
         contract,
         "\n```\n\n## git status\n\n```text\n",
         status,

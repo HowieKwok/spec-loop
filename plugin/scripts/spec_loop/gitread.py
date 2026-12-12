@@ -9,6 +9,10 @@ from .rules import classify_git
 _UNSAFE = ("--output", "--ext-diff", "-c", "--config-env", "--git-dir", "--work-tree")
 
 
+class GitError(RuntimeError):
+    pass
+
+
 def _reject_unsafe(args):
     for arg in args:
         for opt in _UNSAFE:
@@ -34,9 +38,27 @@ def run_readonly(args, cwd, timeout=15):
         env=env,
     )
     if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "git failed")
+        raise GitError(proc.stderr.strip() or proc.stdout.strip() or "git failed")
     return proc.stdout
 
 
 def toplevel(start):
     return Path(run_readonly(["rev-parse", "--show-toplevel"], start).strip()).resolve()
+
+
+def head(start):
+    return run_readonly(["rev-parse", "HEAD"], start).strip()
+
+
+def status_lines(start):
+    """过滤 spec-loop 自己的状态目录后，返回 git status 的原始行。"""
+    text = run_readonly(["status", "--porcelain=v1", "-uall"], start)
+    return [
+        line
+        for line in text.splitlines()
+        if line.strip() and ".claude/state/spec-loop/" not in line
+    ]
+
+
+def is_clean(start):
+    return not status_lines(start)

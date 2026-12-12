@@ -1,0 +1,277 @@
+"""P2a CLI：arm/off/clean/status/doctor 与 contract。"""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+from . import common, contract, doctor, gitread, paths, state
+
+
+class CliError(RuntimeError):
+    pass
+
+
+def _project(cwd, required=True):
+    try:
+        return gitread.toplevel(cwd)
+    except Exception:
+        root = paths.find_git_root(cwd)
+        if root is not None:
+            return root
+        if required:
+            raise CliError("not a git worktree: %s" % cwd)
+        return None
+
+
+def _print(stdout, obj):
+    stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+    stdout.flush()
+
+
+def _goal(args):
+    if args.goal:
+        return args.goal
+    if args.goal_file:
+        try:
+            return Path(args.goal_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CliError("cannot read --goal-file: %s" % exc)
+    raise CliError("arm requires --goal or --goal-file")
+
+
+def _legacy_state(root):
+    paths_to_check = [
+        root / ".claude" / "state" / "contract.json",
+        root / ".claude" / "state" / "evidence.json",
+        root / ".claude" / "state" / "review-bundle.md",
+        root / ".claude" / "state" / "evidence" / "red.log",
+    ]
+    return [str(p) for p in paths_to_check if p.exists()]
+
+
+def cmd_arm(args, env, stdout):
+    cwd = args.cwd or os.getcwd()
+    root = _project(cwd)
+    head = gitread.head(root)
+    dirty = gitread.status_lines(root)
+    if dirty and not args.allow_dirty:
+        raise CliError("worktree is dirty; commit/stash or pass --allow-dirty")
+    goal = _goal(args).strip()
+    if not goal:
+        raise CliError("goal may not be empty")
+    session = args.session or env.get("CLAUDE_CODE_SESSION_ID") or None
+    store = state.store(root)
+    with store.locked("state", timeout=5.0) as got:
+        if not got:
+            raise CliError("state is busy; retry")
+        existing = state.read_mode(root)
+        if existing and existing.get("active") and not args.takeover:
+            raise CliError("an active task already exists; pass --takeover to replace")
+        state.archive_task(root)
+        state.ensure_state(root)
+        paths.ensure_exclude(root)
+        state.write_requirement(root, goal + "\n")
+        mode = state.new_mode(root, args.kind, session, head)
+        if dirty:
+            mode["baseline_dirty"] = dirty
+        legacy = _legacy_state(root)
+        if legacy:
+            mode["legacy_state"] = legacy
+        state.write_mode(root, mode)
+    _print(stdout, mode if args.json else {"armed": True, "task_id": mode["task_id"], "active": True})
+    return 0
+
+
+def cmd_off(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    if not state.read_mode(root):
+        raise CliError("no mode.json in this project")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise CliError("state is busy; retry")
+        mode = state.read_mode(root)
+        if not mode:
+            raise CliError("no mode.json in this project")
+        mode["active"] = False
+        state.write_mode(root, mode)
+    _print(stdout, {"active": False, "task_id": mode.get("task_id")})
+    return 0
+
+
+def cmd_clean(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    mode = state.read_mode(root)
+    if mode and mode.get("active") and not args.force:
+        raise CliError("task is active; pass --force to clean")
+    directory = paths.state_dir(root)
+    if not args.yes:
+        stdout.write("would remove %s (pass --yes)\n" % directory)
+        stdout.flush()
+        return 1
+    if directory.exists():
+        shutil.rmtree(directory)
+    removed_exclude = False
+    if args.remove_exclude:
+        removed_exclude = paths.remove_exclude(root)
+    _print(stdout, {"removed": str(directory), "remove_exclude": removed_exclude})
+    return 0 if (not args.remove_exclude or removed_exclude) else 1
+
+
+def cmd_status(args, env, stdout):
+    root = paths.find_git_root(args.cwd or os.getcwd())
+    if root is None:
+        summary = {
+            "active": False,
+            "kind": None,
+            "task_id": None,
+            "project_root": None,
+            "session_id": None,
+            "phase": None,
+            "goal": None,
+            "allowed_paths": 0,
+            "test_commands": 0,
+            "evidence": {"pass": 0, "fail": 0, "unknown": 0},
+            "review": {"status": None, "round": None, "context_round": None, "need_context": []},
+            "gate": {"result": None, "needs_user_decision": None},
+            "tree": {"nodes": 0, "status": {}},
+        }
+    else:
+        summary = state.status_summary(root)
+    if args.json:
+        _print(stdout, summary)
+    else:
+        stdout.write(
+            "active=%s kind=%s task=%s phase=%s\n"
+            % (summary.get("active"), summary.get("kind"), summary.get("task_id"), summary.get("phase"))
+        )
+        if summary.get("evidence"):
+            stdout.write("evidence=%s\n" % summary["evidence"])
+        if summary.get("review", {}).get("status"):
+            stdout.write("review=%s\n" % summary["review"]["status"])
+        if summary.get("gate", {}).get("result"):
+            stdout.write("gate=%s\n" % summary["gate"]["result"])
+        stdout.flush()
+    return 0
+
+
+def cmd_doctor(args, env, stdout):
+    result = doctor.run(args.cwd or os.getcwd(), env)
+    if args.json:
+        _print(stdout, result)
+    else:
+        for item in result["checks"]:
+            stdout.write("[%s] %s: %s\n" % (item["status"], item["id"], item["detail"]))
+        stdout.flush()
+    return 0 if result["ok"] else 1
+
+
+def _contract_root(args):
+    return _project(args.cwd or os.getcwd())
+
+
+def cmd_contract_init(args, env, stdout):
+    root = _contract_root(args)
+    text = None
+    if args.stdin_json:
+        text = sys.stdin.read()
+    draft = contract.load_draft(path=args.file, text=text)
+    result = contract.init(root, draft)
+    _print(stdout, result)
+    return 0
+
+
+def cmd_contract_confirm(args, env, stdout):
+    root = _contract_root(args)
+    result = contract.confirm(root, yes=args.yes)
+    _print(stdout, result)
+    return 0
+
+
+def cmd_contract_set_red(args, env, stdout):
+    root = _contract_root(args)
+    result = contract.set_red(root, args.evidence_id)
+    _print(stdout, result)
+    return 0
+
+
+def cmd_contract_show(args, env, stdout):
+    root = _contract_root(args)
+    value = state.read_contract(root)
+    if value is None:
+        raise CliError("contract.json not found")
+    _print(stdout, value)
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="spec-loop")
+    parser.add_argument("--cwd", help=argparse.SUPPRESS)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    arm = sub.add_parser("arm", help="start a task")
+    arm.add_argument("--goal")
+    arm.add_argument("--goal-file")
+    arm.add_argument("--kind", choices=("change", "tree"), default="change")
+    arm.add_argument("--allow-dirty", action="store_true")
+    arm.add_argument("--takeover", action="store_true")
+    arm.add_argument("--session")
+    arm.add_argument("--json", action="store_true")
+    arm.set_defaults(func=cmd_arm)
+
+    off = sub.add_parser("off", help="deactivate without deleting state")
+    off.set_defaults(func=cmd_off)
+
+    clean = sub.add_parser("clean", help="delete local state")
+    clean.add_argument("--yes", action="store_true")
+    clean.add_argument("--force", action="store_true")
+    clean.add_argument("--remove-exclude", action="store_true")
+    clean.set_defaults(func=cmd_clean)
+
+    status = sub.add_parser("status", help="show compact state")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
+
+    doc = sub.add_parser("doctor", help="check environment and state")
+    doc.add_argument("--json", action="store_true")
+    doc.set_defaults(func=cmd_doctor)
+
+    con = sub.add_parser("contract", help="contract operations")
+    csub = con.add_subparsers(dest="contract_command", required=True)
+    ci = csub.add_parser("init")
+    source = ci.add_mutually_exclusive_group()
+    source.add_argument("--file")
+    source.add_argument("--stdin-json", action="store_true")
+    ci.set_defaults(func=cmd_contract_init)
+    cc = csub.add_parser("confirm")
+    cc.add_argument("--yes", action="store_true")
+    cc.set_defaults(func=cmd_contract_confirm)
+    cs = csub.add_parser("set-red")
+    cs.add_argument("evidence_id")
+    cs.set_defaults(func=cmd_contract_set_red)
+    cshow = csub.add_parser("show")
+    cshow.set_defaults(func=cmd_contract_show)
+    return parser
+
+
+def main(argv=None, env=None, stdout=None, stderr=None, stdin=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ if env is None else env
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+    if stdin is not None:
+        sys.stdin = stdin
+    try:
+        args = build_parser().parse_args(argv)
+        return args.func(args, env, stdout)
+    except (CliError, contract.ContractError, gitread.GitError, ValueError, OSError) as exc:
+        stderr.write("spec-loop: %s\n" % exc)
+        stderr.flush()
+        return 2
+    except Exception:
+        common.record_error(env)
+        stderr.write("spec-loop: unexpected error (see errors.log)\n")
+        stderr.flush()
+        return 1
