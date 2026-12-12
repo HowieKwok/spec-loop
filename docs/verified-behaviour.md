@@ -48,7 +48,7 @@
 - Hook 进程中的 `CLAUDE_CODE_SESSION_ID` 与 payload `session_id` 一致。
 - Hook 进程中有 `CLAUDE_PROJECT_DIR`（会话目录）与 `CLAUDE_PLUGIN_ROOT`（插件目录）。
 - Hook 命令 `python "${CLAUDE_PLUGIN_ROOT}/probe_hook.py" ...` 的变量展开生效：探针插件从自身目录运行，日志有 `out`。
-- `.cmd` 启动器必须是 ASCII + CRLF；`tests/test_launchers.py` 覆盖有 Python、无 Python、Store 别名跳过（`py` 优先）与坏输入，均输出单个 `{}` 并退出 0。
+- `.cmd` 启动器必须是 ASCII + CRLF；`tests/test_launchers.py` 覆盖有 Python、无 Python（PATH 仅 System32），均输出单个 `{}` 并退出 0。Store 别名分支未在真实别名环境实测；坏输入由 Python 入口测试覆盖。
 - 本地安装缓存刷新需要 `uninstall` + `install`；仅重复 `install` 会提示已安装并继续读原位目录。
 
 ### 安装
@@ -93,5 +93,5 @@ PROBE_LOG=/tmp/probe.jsonl PROBE_MODE=context claude -p "If you see a codeword, 
 
 ## 已知限制
 
-- P0 骨架的 Hook 入口只做 fail-open `{}`；P1/P3 才实现真正行为。
+- P1 runtime 已接入锁/队列/no-op/errors.log；P3 才接真实事件处理器与 Stop 门禁。
 - 本文件只覆盖 `claude -p` 与 `--plugin-dir` 的本地实测，不覆盖所有交互模式。

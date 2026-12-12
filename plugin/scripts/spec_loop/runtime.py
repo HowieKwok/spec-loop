@@ -1,0 +1,135 @@
+"""P1 Hook 运行时：UTF-8、kill switch、mode no-op、锁+队列、fail-open、errors.log。"""
+
+import json
+import os
+import sys
+
+from .common import record_error, truthy
+from .mode import is_active, read_mode
+from .paths import project_root, state_dir
+from .queue import drain, enqueue, queueable
+from .store import Store
+
+# 锁等待与排空预算必须分别小于 hooks.json 的 timeout；测试钉住不变式。
+WAITS = {
+    "SessionStart": 5.0,
+    "SubagentStart": 5.0,
+    "PostToolUse": 3.0,
+    "PostToolUseFailure": 3.0,
+    "SubagentStop": 10.0,
+    "Stop": 15.0,
+}
+DRAINS = {
+    "PostToolUse": 5.0,
+    "PostToolUseFailure": 5.0,
+    "SubagentStop": 2.0,
+    "Stop": 2.0,
+}
+TIMEOUTS = {
+    "SessionStart": 10.0,
+    "SubagentStart": 10.0,
+    "PreToolUse": 5.0,
+    "PostToolUse": 20.0,
+    "PostToolUseFailure": 20.0,
+    "SubagentStop": 20.0,
+    "Stop": 30.0,
+}
+
+
+def _read_stdin(stdin):
+    buffer = getattr(stdin, "buffer", None)
+    if buffer is not None:
+        return buffer.read().decode("utf-8", errors="replace")
+    return stdin.read()
+
+
+def _write(stdout, out):
+    stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    stdout.flush()
+
+
+def _noop(_payload):
+    return {}
+
+
+def process(payload, env, handler=None):
+    """按事件类型走锁/队列；P1 的 handler 默认 no-op，P3 接真实处理器。"""
+    root = project_root(payload, env)
+    if root is None:
+        return {}
+    mode = read_mode(root)
+    if not is_active(mode, payload.get("session_id"), project_root=root):
+        return {}
+    event = payload.get("hook_event_name", "")
+    handler = handler or _noop
+    store = Store(state_dir(root))
+    queue_dir = str(state_dir(root) / "queue")
+
+    if queueable(event):
+        with store.locked("state", timeout=WAITS.get(event, 3.0)) as got:
+            if not got:
+                if enqueue(queue_dir, payload):
+                    return {}
+                record_error(env, "spec-loop: enqueue failed\n")
+                return {}
+            drain(queue_dir, handler, budget=DRAINS.get(event, 5.0), on_error=lambda: record_error(env))
+            try:
+                out = handler(payload) or {}
+            finally:
+                drain(queue_dir, handler, budget=DRAINS.get(event, 5.0), on_error=lambda: record_error(env))
+            return out if isinstance(out, dict) else {}
+
+    if event in ("SubagentStop", "Stop"):
+        with store.locked("state", timeout=WAITS.get(event, 10.0)) as got:
+            if not got:
+                return {}
+            drain(queue_dir, handler, budget=DRAINS.get(event, 2.0), on_error=lambda: record_error(env))
+            try:
+                out = handler(payload) or {}
+            finally:
+                drain(queue_dir, handler, budget=DRAINS.get(event, 2.0), on_error=lambda: record_error(env))
+            return out if isinstance(out, dict) else {}
+
+    if event in ("SessionStart", "SubagentStart"):
+        with store.locked("state", timeout=WAITS.get(event, 5.0)) as got:
+            if not got:
+                return {}
+            out = handler(payload) or {}
+            return out if isinstance(out, dict) else {}
+
+    if event == "PreToolUse":
+        # PreToolUse 只读状态，不拿锁，避免拖慢每次工具调用。
+        out = handler(payload) or {}
+        return out if isinstance(out, dict) else {}
+
+    return {}
+
+
+def handle(payload, env):
+    return process(payload, env, handler=_noop)
+
+
+def main(argv=None, stdin=None, stdout=None, env=None):
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    env = os.environ if env is None else env
+    if truthy(env.get("SPEC_LOOP_DISABLE")):
+        try:
+            _read_stdin(stdin)
+        except Exception:
+            pass
+        _write(stdout, {})
+        return 0
+    try:
+        raw = _read_stdin(stdin)
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        out = handle(payload, env) or {}
+        if not isinstance(out, dict):
+            out = {}
+    except Exception:
+        record_error(env)
+        out = {}
+    _write(stdout, out)
+    return 0

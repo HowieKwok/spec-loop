@@ -1,6 +1,7 @@
 #!/bin/sh
-# spec-loop CLI 启动器（P0 占位）。
+# spec-loop CLI 启动器（P1 占位）。
 set -u
+umask 077
 
 self=$0
 case "$self" in

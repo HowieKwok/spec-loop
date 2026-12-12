@@ -10,9 +10,19 @@
 - 最小 fail-open Hook 入口：`spec-loop-hook`、`spec_loop_hook.py`。
 - 结构测试与 `docs/verified-behaviour.md` 骨架。
 
+### P1 runtime
+
+- Shell 无 mode 快速路径：未激活项目不启动 Python。
+- UTF-8/fail-open 分发、`SPEC_LOOP_DISABLE`、errors.log。
+- `mode.json` 严格激活判断（active/schema/project_root/session/expiry）。
+- 原子状态存储、跨平台有界锁、PostToolUse/Failure 队列与排空预算。
+- 状态目录 0700/0600、umask 077。
+- 项目根解析（git rev-parse/回退文件系统）、`.git/info/exclude` 标记段、linked worktree commondir 回退。
+- 只读 git 白名单：拒绝写子命令与危险选项，设置 `GIT_OPTIONAL_LOCKS=0`。
+- 78 个测试（2 个 POSIX 权限测试在 Windows 跳过）。
+
 ### Not yet
 
-- P1 运行时（锁、队列、errors.log、状态隔离）。
 - P2 CLI（arm/contract/bundle/gate/tree/doctor）。
 - P3 Hook 矩阵与 Stop 门禁。
 - P4 trusted-change、P4b preflight、P5 task-tree。

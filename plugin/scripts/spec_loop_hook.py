@@ -1,50 +1,62 @@
-"""spec-loop P0 入口：Hook 分发器与 CLI 占位。
+"""spec-loop 入口：Hook 分发器与 CLI 占位。
 
-P0 只保证 Hook 入口 fail-open：任意 stdin 都输出一个 JSON 对象，异常也输出 {}。
-P1/P2/P3 再接入 state、锁、队列、CLI 与门禁。
+P1 接运行时；CLI 命令仍在 P2。
 """
 
-import json
 import sys
 
 
-def _read_payload():
-    """按 UTF-8 读取 stdin；空输入或非 JSON 都退回空对象。"""
+def _fail_open():
+    """导入/运行时崩溃时也写一条 errors.log，再回 {}。只用标准库。"""
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        payload = json.loads(raw) if raw.strip() else {}
-        return payload if isinstance(payload, dict) else {}
+        sys.stdin.buffer.read()
     except Exception:
-        return {}
+        pass
+    try:
+        import os
+        import time
+        import traceback
 
-
-def _hook():
-    """P0 Hook：不改变任何东西，只回一个空对象。"""
-    _read_payload()
-    sys.stdout.write(json.dumps({}, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
-    return 0
-
-
-def _cli(argv):
-    sys.stdout.write("spec-loop P0 skeleton: CLI not implemented yet\n")
-    sys.stdout.flush()
+        root = os.environ.get("SPEC_LOOP_HOME") or os.path.join(
+            os.path.expanduser("~"), ".claude", "spec-loop"
+        )
+        os.makedirs(root, exist_ok=True)
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+        log = os.path.join(root, "errors.log")
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write("--- %s pid=%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), os.getpid()))
+            fh.write(traceback.format_exc())
+        try:
+            os.chmod(log, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+    try:
+        sys.stdout.write("{}\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
     return 0
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    try:
-        if argv and argv[0] == "cli":
-            return _cli(argv[1:])
-        return _hook()
-    except Exception:
-        if argv and argv[0] == "cli":
-            sys.stderr.write("spec-loop: unexpected error\n")
-            return 1
-        sys.stdout.write("{}\n")
+    if argv and argv[0] == "cli":
+        sys.stdout.write("spec-loop P1: CLI not implemented yet\n")
         sys.stdout.flush()
         return 0
+    try:
+        from spec_loop.runtime import main as runtime_main
+    except Exception:
+        return _fail_open()
+    try:
+        return runtime_main(argv)
+    except Exception:
+        return _fail_open()
 
 
 if __name__ == "__main__":

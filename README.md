@@ -2,7 +2,7 @@
 
 契约先行、证据门禁的 Claude Code 代码改动插件。
 
-**状态：0.1.0 P0 骨架。** 当前只有插件/市场骨架、最小 fail-open Hook 入口脚本与结构测试；`hooks.json` 为空，事件注册在 P3；`trusted-change`、`preflight`、`task-tree` 仍是占位，P1–P5 才实现运行时、CLI、门禁与任务树。不要在生产项目依赖当前版本。
+**状态：0.1.0 P1 运行时。** 已有插件/市场骨架、Shell 无 mode 快速路径、UTF-8/fail-open 分发、mode/session no-op、原子状态存储、跨平台锁与 PostToolUse 队列、errors.log、kill switch、只读 git 白名单。`hooks.json` 仍为空，事件注册在 P3；`trusted-change`、`preflight`、`task-tree` 仍是占位，P2–P5 才实现 CLI、门禁与任务树。不要在生产项目依赖当前版本。
 
 ## 目标流程
 
@@ -47,7 +47,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前测试只钉住 P0 骨架：manifest、目录、最小 Hook 入口 fail-open。
+当前测试钉住 P0 骨架与 P1 运行时：manifest、目录、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git 白名单、运行时锁+队列集成。
 
 ## 不做什么
 

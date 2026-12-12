@@ -1,6 +1,7 @@
 #!/bin/sh
-# spec-loop Hook 启动器：找 Python 3 运行 P0 分发器；找不到解释器就排空 stdin 并回 {}。
+# spec-loop Hook 启动器：无 mode 快速回 {}；有 mode 才找 Python 3.10+ 运行分发器。
 set -u
+umask 077
 
 self=$0
 case "$self" in
@@ -15,18 +16,69 @@ fi
 export PYTHONUTF8=1
 export MSYS_NO_PATHCONV=1
 
-for py in "${SPEC_LOOP_PYTHON:-}" python3 python py; do
-  [ -n "$py" ] || continue
+drain_stdin() {
+  while IFS= read -r _line; do :; done
+}
+
+case "${SPEC_LOOP_DISABLE:-}" in
+  1|true|TRUE|yes|YES|on|ON)
+    drain_stdin
+    printf '{}\n'
+    exit 0
+    ;;
+esac
+
+# 无 mode 的未激活项目：不启动 Python，直接回 {}。
+project=${CLAUDE_PROJECT_DIR:-$PWD}
+if [ "${OS:-}" = "Windows_NT" ]; then
+  project=$(printf '%s' "$project" | tr '\\' '/')
+fi
+d=$project
+found=
+while [ -n "$d" ]; do
+  if [ -f "$d/.claude/state/spec-loop/mode.json" ]; then
+    found=1
+    break
+  fi
+  [ -e "$d/.git" ] && break
+  parent=${d%/*}
+  [ "$parent" = "$d" ] && break
+  d=$parent
+done
+if [ -z "$found" ]; then
+  drain_stdin
+  printf '{}\n'
+  exit 0
+fi
+
+# 显式指定解释器：尊重用户选择，跳过版本探测。
+if [ -n "${SPEC_LOOP_PYTHON:-}" ]; then
+  p=$(command -v "$SPEC_LOOP_PYTHON" 2>/dev/null) || { drain_stdin; printf '{}\n'; exit 0; }
+  case "$p" in
+    *WindowsApps*) drain_stdin; printf '{}\n'; exit 0 ;;
+  esac
+  exec "$p" "$dir/spec_loop_hook.py" hook "$@"
+fi
+
+probe='import sys; sys.exit(sys.version_info < (3,10))'
+for py in python3 python; do
   p=$(command -v "$py" 2>/dev/null) || continue
   case "$p" in
     *WindowsApps*) continue ;;
   esac
-  if [ "$py" = "py" ]; then
-    exec "$p" -3 "$dir/spec_loop_hook.py" hook "$@"
-  fi
+  "$p" -E -S -c "$probe" </dev/null >/dev/null 2>&1 || continue
   exec "$p" "$dir/spec_loop_hook.py" hook "$@"
 done
 
+if p=$(command -v py 2>/dev/null); then
+  case "$p" in
+    *WindowsApps*) p= ;;
+  esac
+  if [ -n "$p" ] && py -3 -E -S -c "$probe" </dev/null >/dev/null 2>&1; then
+    exec py -3 "$dir/spec_loop_hook.py" hook "$@"
+  fi
+fi
+
 # 没有可用 Python：读空 stdin，输出不变更。
-while IFS= read -r _line; do :; done
+drain_stdin
 printf '{}\n'

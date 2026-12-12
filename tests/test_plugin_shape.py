@@ -1,7 +1,9 @@
 """P0 插件骨架测试：先红后绿，钉住 manifest、目录与关键入口。"""
 
 import json
+import os
 import pathlib
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -68,13 +70,17 @@ class PluginShapeTest(unittest.TestCase):
         import sys
 
         entry = ROOT / "plugin/scripts/spec_loop_hook.py"
-        proc = subprocess.run(
-            [sys.executable, str(entry), "hook"],
-            input="not json",
-            text=True,
-            capture_output=True,
-            timeout=20,
-        )
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ)
+            env["SPEC_LOOP_HOME"] = d
+            proc = subprocess.run(
+                [sys.executable, str(entry), "hook"],
+                input="not json",
+                text=True,
+                capture_output=True,
+                timeout=20,
+                env=env,
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout.strip()), {})
 
