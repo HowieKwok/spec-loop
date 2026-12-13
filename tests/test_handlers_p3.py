@@ -287,6 +287,74 @@ class SubagentStartHandlerTest(unittest.TestCase):
             )
             self.assertIn("被依赖阻塞", context_text(out))
             self.assertIn("n2", context_text(out))
+            self.assertIn("检查 blocked/failed 源节点或升级", context_text(out))
+
+    def test_worker_start_survives_corrupt_edge(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            tree["edges"] = [{"to": "n1"}]
+            state.store(root).write(state.TREE, tree)
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            text = context_text(out)
+            self.assertIn("被依赖阻塞", text)
+            self.assertIn("<invalid edge>", text)
+            self.assertIn("树数据损坏", text)
+
+    def test_worker_start_waits_for_running_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(
+                root,
+                {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "parent": None,
+                            "covers": ["A1", "A2"],
+                            "allowed_paths": ["plugin/n1/**"],
+                        },
+                        {
+                            "id": "n2",
+                            "parent": None,
+                            "covers": ["A1"],
+                            "allowed_paths": ["plugin/n2/**"],
+                        },
+                    ],
+                    "edges": [{"from": "n1", "to": "n2"}],
+                },
+                session_id="s",
+            )
+            handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w2",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            self.assertIn("等待源节点完成后重试", context_text(out))
 
     def test_auditor_context_has_tree_path(self):
         with tempfile.TemporaryDirectory() as d:

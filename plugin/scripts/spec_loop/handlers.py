@@ -495,13 +495,33 @@ def _subagent_start(payload, env):
             if blocked:
                 detail = "；".join(
                     "%s 等待 %s"
-                    % (item["id"], ", ".join(item["waiting_for"]))
+                    % (
+                        str(item.get("id")),
+                        ", ".join(str(x) for x in item.get("waiting_for") or []),
+                    )
                     for item in blocked[:5]
                 )
+                failed = sorted(
+                    {
+                        str(x)
+                        for item in blocked
+                        for x in (item.get("blocked_sources") or [])
+                    }
+                )
+                broken = any(
+                    str(x).startswith("<invalid")
+                    for item in blocked
+                    for x in (item.get("waiting_for") or [])
+                )
+                if broken:
+                    hint = "树数据损坏，修复 tree.json 或升级。"
+                elif failed:
+                    hint = "检查 blocked/failed 源节点或升级。"
+                else:
+                    hint = "等待源节点完成后重试或下一批派发。"
                 return _context(
                     "SubagentStart",
-                    "spec-loop：无待派发节点；被依赖阻塞：%s。检查 blocked/failed 源节点或升级。"
-                    % detail,
+                    "spec-loop：无待派发节点；被依赖阻塞：%s。%s" % (detail, hint),
                 )
             return _context("SubagentStart", "spec-loop：无待派发节点。")
         text = "节点 %s；allowed_paths=%s；末行 NODE_STATUS: done|blocked|failed。" % (

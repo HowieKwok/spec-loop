@@ -389,13 +389,25 @@ class TreeTest(unittest.TestCase):
             self.assertIsNone(tree_mod.claim(root, "w3"))
             self.assertEqual(
                 tree_mod.status(root)["blocked"],
-                [{"id": "n3", "waiting_for": ["n1", "n2"]}],
+                [
+                    {
+                        "id": "n3",
+                        "waiting_for": ["n1", "n2"],
+                        "blocked_sources": [],
+                    }
+                ],
             )
             tree_mod.finish(root, "w1", "done")
             self.assertIsNone(tree_mod.claim(root, "w3"))
             self.assertEqual(
                 tree_mod.status(root)["blocked"],
-                [{"id": "n3", "waiting_for": ["n2"]}],
+                [
+                    {
+                        "id": "n3",
+                        "waiting_for": ["n2"],
+                        "blocked_sources": [],
+                    }
+                ],
             )
             tree_mod.finish(root, "w2", "done")
             self.assertEqual(tree_mod.claim(root, "w3")["id"], "n3")
@@ -427,7 +439,13 @@ class TreeTest(unittest.TestCase):
             self.assertIsNone(tree_mod.claim(root, "w3"))
             self.assertEqual(
                 tree_mod.status(root)["blocked"],
-                [{"id": "n3", "waiting_for": ["n1"]}],
+                [
+                    {
+                        "id": "n3",
+                        "waiting_for": ["n1"],
+                        "blocked_sources": ["n1"],
+                    }
+                ],
             )
 
     def test_claim_skips_blocked_queue_entry(self):
@@ -448,6 +466,55 @@ class TreeTest(unittest.TestCase):
             state.store(root).write(state.TREE, tree)
             self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
             self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+
+    def test_corrupt_edges_fail_closed(self):
+        cases = [
+            ("non-list", 5, "<invalid edges>"),
+            ("null", None, "<invalid edges>"),
+            ("non-object", [None], "<invalid edge>"),
+            ("missing-to", [{"from": "n1"}], "<invalid edge>"),
+            ("non-string-from", [{"from": 123, "to": "n1"}], "<invalid edge>"),
+        ]
+        for name, edges, marker in cases:
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    setup_task(root, kind="tree")
+                    tree_mod.init(
+                        root,
+                        payload(nodes=[node("n1", covers=("A1", "A2"))]),
+                        session_id="s",
+                    )
+                    tree = state.read_json(root, state.TREE)
+                    tree["edges"] = edges
+                    state.store(root).write(state.TREE, tree)
+                    self.assertIsNone(tree_mod.claim(root, "w1"))
+                    blocked = tree_mod.status(root)["blocked"]
+                    self.assertTrue(blocked)
+                    self.assertIn(marker, blocked[0]["waiting_for"])
+
+    def test_tree_cli_status_prints_blocked(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(
+                root,
+                payload(
+                    nodes=[
+                        node("n1", covers=("A1",)),
+                        node("n2", covers=("A2",)),
+                    ],
+                    edges=[{"from": "n1", "to": "n2"}],
+                ),
+                session_id="s",
+            )
+            tree = state.read_json(root, state.TREE)
+            tree["nodes"][0]["status"] = "blocked"
+            state.store(root).write(state.TREE, tree)
+            code, out, err = cli_call(root, ["tree", "status"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("blocked:", out)
+            self.assertIn("n2", out)
 
     def test_merge_audit_long_message_keeps_prefix(self):
         with tempfile.TemporaryDirectory() as d:

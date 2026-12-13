@@ -368,6 +368,14 @@ def cmd_tree_status(args, env, stdout):
                 " (stale)" if result.get("audit_stale") else "",
             )
         )
+        for item in result.get("blocked") or []:
+            stdout.write(
+                "blocked: %s waiting_for=%s\n"
+                % (
+                    item.get("id"),
+                    ", ".join(str(x) for x in item.get("waiting_for") or []),
+                )
+            )
         stdout.flush()
     return 0
 
