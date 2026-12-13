@@ -267,6 +267,66 @@ class TreeTest(unittest.TestCase):
             result = tree_mod.close(root, session_id="s")
             self.assertTrue(result["closed"])
 
+    def test_close_write_mode_failure_restores_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            state.store(root).write(state.GATE, {"result": "pass"})
+            state.store(root).write(state.AUDIT, {"result": "pass"})
+            tree_bytes = (state_dir(root) / "tree.json").read_bytes()
+            audit_bytes = (state_dir(root) / "audit.json").read_bytes()
+            with mock.patch.object(
+                tree_mod.state, "write_mode", side_effect=OSError("boom")
+            ):
+                with self.assertRaises(OSError):
+                    tree_mod.close(root, session_id="s")
+            self.assertEqual(
+                (state_dir(root) / "tree.json").read_bytes(), tree_bytes
+            )
+            self.assertEqual(
+                (state_dir(root) / "audit.json").read_bytes(), audit_bytes
+            )
+            self.assertEqual(state.read_mode(root)["kind"], "tree")
+            result = tree_mod.close(root, session_id="s")
+            self.assertTrue(result["closed"])
+
+    def test_close_restore_failure_reports_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            state.store(root).write(state.GATE, {"result": "pass"})
+            state.store(root).write(state.AUDIT, {"result": "pass"})
+            original_unlink = pathlib.Path.unlink
+            real_copy = tree_mod.shutil.copy2
+            unlink_calls = {"n": 0}
+            copy_calls = {"n": 0}
+
+            def flaky_unlink(path_self, *args, **kwargs):
+                unlink_calls["n"] += 1
+                if unlink_calls["n"] == 2:
+                    raise OSError("unlink boom")
+                return original_unlink(path_self, *args, **kwargs)
+
+            def flaky_copy(*args, **kwargs):
+                copy_calls["n"] += 1
+                if copy_calls["n"] >= 4:
+                    raise OSError("restore boom")
+                return real_copy(*args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "unlink", flaky_unlink):
+                with mock.patch.object(
+                    tree_mod.shutil, "copy2", side_effect=flaky_copy
+                ):
+                    with self.assertRaises(OSError) as ctx:
+                        tree_mod.close(root, session_id="s")
+            self.assertIn("restore incomplete", str(ctx.exception))
+            self.assertIn("tree-close", str(ctx.exception))
+            self.assertIn(
+                state.read_mode(root)["task_id"], str(ctx.exception)
+            )
+
     def test_edge_cycle_and_missing_node_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -379,6 +439,89 @@ class TreeTest(unittest.TestCase):
             self.assertEqual(merged["checks_tree_sha256"], checks_sha)
             self.assertEqual(merged["semantic"]["result"], "FAIL")
             self.assertTrue(merged["semantic"]["stale"])
+
+    def test_merge_audit_without_baseline_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
+            self.assertIsNone(merged["tree_sha256"])
+            self.assertEqual(merged["semantic"]["result"], "FAIL")
+            self.assertTrue(merged["semantic"]["stale"])
+            self.assertEqual(merged["result"], "fail")
+            self.assertTrue(
+                any("no audit baseline" in item for item in merged["findings"])
+            )
+            self.assertTrue(tree_mod.status(root)["audit_stale"])
+
+    def test_merge_audit_with_binding_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            for index, node in enumerate(tree["nodes"]):
+                node["status"] = "done"
+                node["evidence_ids"] = ["e%d" % (index + 1)]
+                append_evidence(root, id="e%d" % (index + 1))
+            state.store(root).write(state.TREE, tree)
+            audit = tree_mod.audit(root, session_id="s")
+            state.store(root).write(
+                state.AUDIT_BINDING,
+                {"agent_id": "a1", "tree_sha256": audit["checks_tree_sha256"]},
+            )
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
+            self.assertEqual(merged["semantic"]["result"], "PASS")
+            self.assertFalse(merged["semantic"]["stale"])
+            self.assertEqual(merged["result"], "pass")
+            self.assertEqual(merged["tree_sha256"], audit["checks_tree_sha256"])
+
+    def test_merge_audit_legacy_hash_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            current = hashlib.sha256(
+                state.canonical(tree).encode("utf-8")
+            ).hexdigest()
+            state.store(root).write(
+                state.AUDIT, {"result": "pass", "tree_sha256": current}
+            )
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
+            self.assertEqual(merged["semantic"]["result"], "PASS")
+            self.assertEqual(merged["tree_sha256"], current)
+            self.assertEqual(merged["checks_tree_sha256"], current)
+            state.store(root).write(
+                state.AUDIT, {"result": "pass", "tree_sha256": "old"}
+            )
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
+            self.assertEqual(merged["semantic"]["result"], "FAIL")
+            self.assertEqual(merged["tree_sha256"], "old")
+
+    def test_status_audit_stale_prefers_checks_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            current = hashlib.sha256(
+                state.canonical(tree).encode("utf-8")
+            ).hexdigest()
+            state.store(root).write(
+                state.AUDIT,
+                {
+                    "result": "pass",
+                    "tree_sha256": current,
+                    "checks_tree_sha256": "old",
+                },
+            )
+            self.assertTrue(tree_mod.status(root)["audit_stale"])
+            state.store(root).write(
+                state.AUDIT, {"result": "pass", "tree_sha256": current}
+            )
+            self.assertFalse(tree_mod.status(root)["audit_stale"])
 
     def test_audit_hash_and_close(self):
         with tempfile.TemporaryDirectory() as d:

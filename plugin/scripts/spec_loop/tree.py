@@ -689,7 +689,7 @@ def merge_audit(root, agent_id, result, message):
         audit = {}
     current = hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
     binding = state.read_json(root, state.AUDIT_BINDING)
-    expected = current
+    expected = None
     if (
         isinstance(binding, dict)
         and binding.get("agent_id") == agent_id
@@ -701,10 +701,15 @@ def merge_audit(root, agent_id, result, message):
     ):
         # 无 binding（如锁超时）时以确定性 checks 的树哈希作为审计基线。
         expected = audit["checks_tree_sha256"]
-    stale = expected != current
+    elif isinstance(audit.get("tree_sha256"), str) and audit.get("tree_sha256"):
+        # 旧状态没有 checks 字段时，用上次记录的哈希作为基线。
+        expected = audit["tree_sha256"]
+    stale = expected is None or expected != current
     if stale:
         result = "FAIL"
-        message = "%s (tree changed during audit)" % (message or "AUDIT")
+        message = "%s (no audit baseline or tree changed during audit)" % (
+            message or "AUDIT"
+        )
     audit["schema_version"] = 1
     audit["task_id"] = value.get("task_id")
     # 保留确定性检查对应的树哈希，语义审计只更新 tree_sha256/semantic。
