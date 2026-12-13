@@ -9,8 +9,11 @@ from pathlib import Path
 
 from . import bundle as bundle_mod
 from . import common, contract, doctor, evidence as evidence_mod, gitread, paths
+from . import gate as gate_mod
+from . import report as report_mod
 from . import review as review_mod
 from . import state
+from . import tree as tree_mod
 
 
 class CliError(RuntimeError):
@@ -271,6 +274,128 @@ def cmd_review_record(args, env, stdout):
     return 0
 
 
+def _print_checks(stdout, checks):
+    for item in checks:
+        stdout.write("[%s] %s: %s\n" % (item.get("status"), item.get("id"), item.get("detail")))
+
+
+def cmd_gate(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = gate_mod.run(root, session_id=env.get("CLAUDE_CODE_SESSION_ID"))
+    if args.json:
+        _print(stdout, result)
+    else:
+        _print_checks(stdout, result.get("checks", []))
+        if result.get("reason"):
+            stdout.write("reason: %s\n" % result["reason"])
+        stdout.write("gate: %s\n" % result.get("result"))
+        stdout.flush()
+    return 0 if result.get("result") == "pass" else 1
+
+
+def cmd_gate_show(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = gate_mod.show(root)
+    if args.json:
+        _print(stdout, result)
+    else:
+        _print_checks(stdout, result.get("checks", []))
+        stdout.write("gate: %s\n" % result.get("result"))
+        stdout.flush()
+    return 0
+
+
+def cmd_report_build(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = report_mod.build(root)
+    if args.json:
+        _print(stdout, result)
+    else:
+        stdout.write("report: %s\n" % result["path"])
+        stdout.write("gate: %s\n" % result.get("gate_result"))
+        stdout.write("review: %s\n" % result.get("review_status"))
+        stdout.flush()
+    return 0
+
+
+def _tree_payload(args):
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CliError("cannot read tree payload: %s" % exc)
+    elif args.stdin_json:
+        text = sys.stdin.read()
+    else:
+        raise CliError("tree init requires --file or --stdin-json")
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise CliError("tree payload is not valid JSON: %s" % exc)
+
+
+def cmd_tree_init(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = tree_mod.init(
+        root,
+        _tree_payload(args),
+        dry_run=args.dry_run,
+        session_id=env.get("CLAUDE_CODE_SESSION_ID"),
+    )
+    if args.json:
+        _print(stdout, result)
+    else:
+        _print_checks(stdout, result.get("checks", []))
+        stdout.write("tree init: %s%s\n" % (result.get("result"), " (dry-run)" if result.get("dry_run") else ""))
+        stdout.flush()
+    return 0 if result.get("result") == "pass" else 1
+
+
+def cmd_tree_status(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = tree_mod.status(root)
+    if args.json:
+        _print(stdout, result)
+    else:
+        stdout.write(
+            "active=%s kind=%s nodes=%s audit=%s%s\n"
+            % (
+                result.get("active"),
+                result.get("kind"),
+                result.get("nodes"),
+                result.get("audit_result"),
+                " (stale)" if result.get("audit_stale") else "",
+            )
+        )
+        stdout.flush()
+    return 0
+
+
+def cmd_tree_audit(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = tree_mod.audit(root, session_id=env.get("CLAUDE_CODE_SESSION_ID"))
+    if args.json:
+        _print(stdout, result)
+    else:
+        _print_checks(stdout, result.get("checks", []))
+        if result.get("findings"):
+            stdout.write("findings: %s\n" % "; ".join(result["findings"]))
+        stdout.write("tree audit: %s\n" % result.get("result"))
+        stdout.flush()
+    return 0 if result.get("result") == "pass" else 1
+
+
+def cmd_tree_close(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = tree_mod.close(root, session_id=env.get("CLAUDE_CODE_SESSION_ID"))
+    if args.json:
+        _print(stdout, result)
+    else:
+        stdout.write("tree closed; kind=%s; archived=%s\n" % (result.get("kind"), result.get("archived")))
+        stdout.flush()
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="spec-loop")
     parser.add_argument("--cwd", help=argparse.SUPPRESS)
@@ -343,6 +468,39 @@ def build_parser():
     source.add_argument("--stdin", dest="stdin_text", action="store_true")
     rrecord.add_argument("--agent")
     rrecord.set_defaults(func=cmd_review_record)
+
+    gate = sub.add_parser("gate", help="run delivery gate")
+    gate.add_argument("--json", action="store_true")
+    gate.set_defaults(func=cmd_gate)
+    gsub = gate.add_subparsers(dest="gate_command")
+    gshow = gsub.add_parser("show")
+    gshow.add_argument("--json", action="store_true")
+    gshow.set_defaults(func=cmd_gate_show)
+
+    rep = sub.add_parser("report", help="delivery report")
+    rsub = rep.add_subparsers(dest="report_command", required=True)
+    rbuild = rsub.add_parser("build")
+    rbuild.add_argument("--json", action="store_true")
+    rbuild.set_defaults(func=cmd_report_build)
+
+    tree = sub.add_parser("tree", help="task tree")
+    tsub = tree.add_subparsers(dest="tree_command", required=True)
+    tinit = tsub.add_parser("init")
+    source = tinit.add_mutually_exclusive_group()
+    source.add_argument("--file")
+    source.add_argument("--stdin-json", action="store_true")
+    tinit.add_argument("--dry-run", action="store_true")
+    tinit.add_argument("--json", action="store_true")
+    tinit.set_defaults(func=cmd_tree_init)
+    tstatus = tsub.add_parser("status")
+    tstatus.add_argument("--json", action="store_true")
+    tstatus.set_defaults(func=cmd_tree_status)
+    taudit = tsub.add_parser("audit")
+    taudit.add_argument("--json", action="store_true")
+    taudit.set_defaults(func=cmd_tree_audit)
+    tclose = tsub.add_parser("close")
+    tclose.add_argument("--json", action="store_true")
+    tclose.set_defaults(func=cmd_tree_close)
     return parser
 
 

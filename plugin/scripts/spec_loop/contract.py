@@ -64,6 +64,11 @@ def _forbidden(value, name):
     return norm
 
 
+def check_path(value, name="path", allow_glob=True):
+    """供 gate/tree 复用的项目内路径校验。"""
+    return _path(value, name, allow_glob=allow_glob)
+
+
 def validate(draft):
     if not isinstance(draft, dict):
         raise ContractError("contract draft must be a JSON object")

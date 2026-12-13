@@ -36,8 +36,17 @@
 - `review record`：解析 VERDICT / NEED_CONTEXT / blocker，写 round/context_round/status；2 次 NEED_CONTEXT 后 escalated。
 - 143 个测试（2 个 POSIX 权限测试 + 1 个 FIFO 测试在 Windows 跳过）。
 
+### P2b2 gate/report/tree
+
+- `gate` / `gate show`：契约 hash/confirmed_hash、HEAD、allowed/forbidden 范围、红证据顺序、测试文件基线、当前指纹测试证据、review bundle/diff 哈希、tree audit 与新鲜度；写 `gate.json`，失败退出 1。
+- `report build`：结论、验收对照、Diff 审计、测试完整性与盲区；等级只用实测/静态/人工/未通过门禁，不虚构逐项实现位置。
+- `tree init/status/audit/close`：确定性结构、深度/宽度/节点数、依赖环、兄弟范围重叠、验收覆盖、done 证据；完整 worker/auditor/并行派发仍在 P5。
+- mode：`updated_at` 必填且必须有限，`write_mode` 同步刷新 `expires_at`；归档 task_id 为 `.`/`..` 时回退安全值。
+- scope：`*` 不跨路径段、`**` 跨段、无通配路径按目录子树匹配；兄弟重叠保守判断。
+- `review record` 要求审查文本回显 `REVIEWED_BUNDLE_SHA256`，防止旧审查文本重放到新 bundle。
+- 204 个测试（2 个 POSIX 权限测试 + 1 个 FIFO 测试在 Windows 跳过）。
+
 ### Not yet
 
-- P2b2 gate/report/tree。
 - P3 Hook 矩阵与 Stop 门禁。
-- P4 trusted-change、P4b preflight、P5 task-tree。
+- P4 trusted-change、P4b preflight、P5 task-tree 完整流程。

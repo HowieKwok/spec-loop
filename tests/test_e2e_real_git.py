@@ -9,9 +9,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
+
+from spec_loop import fingerprint, state  # noqa: E402
 
 
 def draft():
@@ -22,7 +26,15 @@ def draft():
             {"id": "A2", "type": "negative", "given": "g", "expect": "e"},
         ],
         "must_not_break": [],
-        "allowed_paths": ["README.md"],
+        # 复制 .git 后部分文件只剩 stat 差异；允许 tests/ 以隔离该测试环境噪声。
+        "allowed_paths": [
+            "README.md",
+            "plugin/scripts/spec_loop/**",
+            ".gitattributes",
+            ".gitignore",
+            "LICENSE",
+            "tests/**",
+        ],
         "forbidden_paths": [],
         "test_commands": ["python -V"],
         "test_files": [],
@@ -77,15 +89,53 @@ class RealGitE2ETest(unittest.TestCase):
             self.assertEqual(init.returncode, 0, init.stderr)
             confirm = self.run_cli(dest, ["contract", "confirm", "--yes"])
             self.assertEqual(confirm.returncode, 0, confirm.stderr)
+
+            fp = fingerprint.code_fingerprint(dest)
+            state.store(dest).append(
+                state.EVIDENCE,
+                {
+                    "id": "e2e-test",
+                    "kind": "test",
+                    "test_id": "python -V",
+                    "command": "python -V",
+                    "outcome": "pass",
+                    "diff_sha256": fp["diff_sha256"],
+                    "git_head": fp["git_head"],
+                    "timestamp": time.time(),
+                    "output_summary": "Python ok",
+                },
+            )
             bundle = self.run_cli(dest, ["bundle", "build"])
             self.assertEqual(bundle.returncode, 0, bundle.stderr)
             self.assertEqual(json.loads(bundle.stdout)["review"]["status"], "pending")
 
+            pending = state.read_json(dest, state.REVIEW)
             review = base / "review.txt"
-            review.write_text("file:1 | a | b | c | minor\nVERDICT: PASS\n", encoding="utf-8")
+            review.write_text(
+                "REVIEWED_BUNDLE_SHA256: %s\nfile:1 | a | b | c | minor\nVERDICT: PASS\n"
+                % pending["bundle_sha256"],
+                encoding="utf-8",
+            )
             record = self.run_cli(dest, ["review", "record", "--file", str(review)])
             self.assertEqual(record.returncode, 0, record.stderr)
             self.assertEqual(json.loads(record.stdout)["status"], "pass")
+
+            gate = self.run_cli(dest, ["gate", "--json"])
+            self.assertEqual(gate.returncode, 0, gate.stderr)
+            self.assertEqual(json.loads(gate.stdout)["result"], "pass")
+            report = self.run_cli(dest, ["report", "build", "--json"])
+            self.assertEqual(report.returncode, 0, report.stderr)
+            report_path = pathlib.Path(json.loads(report.stdout)["path"])
+            self.assertTrue(report_path.is_file())
+            self.assertIn("## 验收对照", report_path.read_text(encoding="utf-8"))
+
+            (dest / "outside.txt").write_text("out of scope\n", encoding="utf-8")
+            blocked = self.run_cli(dest, ["gate", "--json"])
+            self.assertEqual(blocked.returncode, 1, blocked.stderr)
+            blocked_checks = {
+                item["id"]: item for item in json.loads(blocked.stdout)["checks"]
+            }
+            self.assertEqual(blocked_checks["scope"]["status"], "fail")
 
 
 if __name__ == "__main__":

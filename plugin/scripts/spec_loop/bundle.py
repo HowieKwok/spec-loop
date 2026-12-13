@@ -141,7 +141,7 @@ def _limits(max_diff, max_untracked, max_context):
             raise BundleError("%s must be between 1 and %d" % (name, hard))
 
 
-def _plan_review(root, task_id, diff_sha, bundle_sha, bundle_bytes, large):
+def _plan_review(root, task_id, contract_hash, diff_sha, bundle_sha, bundle_bytes, large):
     old = state.read_json(root, state.REVIEW) or {}
     status = old.get("status")
     if status == "escalated":
@@ -168,6 +168,7 @@ def _plan_review(root, task_id, diff_sha, bundle_sha, bundle_bytes, large):
     return {
         "schema_version": 1,
         "task_id": task_id,
+        "contract_hash": contract_hash,
         "round": round_no,
         "context_round": context_round,
         "bundle_sha256": bundle_sha,
@@ -312,7 +313,13 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
         fp = fingerprint.code_fingerprint(root, entries=entries)
         large = max_diff > DEFAULT_DIFF or max_untracked > DEFAULT_UNTRACKED or max_context > DEFAULT_CONTEXT
         review = _plan_review(
-            root, mode.get("task_id"), fp["diff_sha256"], digest, len(text.encode("utf-8")), large
+            root,
+            mode.get("task_id"),
+            contract.get("hash"),
+            fp["diff_sha256"],
+            digest,
+            len(text.encode("utf-8")),
+            large,
         )
         old_bundle = Path(target).read_bytes() if Path(target).exists() else None
         _write_atomic(target, text)

@@ -69,9 +69,44 @@ class ReviewTest(unittest.TestCase):
                     "need_context": [],
                 },
             )
-            result = review.record(root, "VERDICT: PASS\n", session_id="s")
+            result = review.record(
+                root,
+                "REVIEWED_BUNDLE_SHA256: x\nVERDICT: PASS\n",
+                session_id="s",
+            )
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["round"], 1)
+
+    def test_record_requires_matching_bundle_sha(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_active(root)
+            state.store(root).write(
+                state.REVIEW,
+                {
+                    "schema_version": 1,
+                    "round": 1,
+                    "context_round": 0,
+                    "status": "pending",
+                    "bundle_sha256": "x",
+                    "diff_sha256": "y",
+                    "contract_hash": "z",
+                },
+            )
+            with self.assertRaises(review.ReviewError):
+                review.record(root, "VERDICT: PASS\n", session_id="s")
+            with self.assertRaises(review.ReviewError):
+                review.record(
+                    root,
+                    "REVIEWED_BUNDLE_SHA256: other\nVERDICT: PASS\n",
+                    session_id="s",
+                )
+            result = review.record(
+                root,
+                "REVIEWED_BUNDLE_SHA256: x\nVERDICT: PASS\n",
+                session_id="s",
+            )
+            self.assertEqual(result["status"], "pass")
 
     def test_record_requires_pending_review(self):
         with tempfile.TemporaryDirectory() as d:
@@ -111,7 +146,11 @@ class ReviewTest(unittest.TestCase):
                     "need_context": [],
                 },
             )
-            result = review.record(root, "NEED_CONTEXT: a.py\nVERDICT: BLOCK\n", session_id="s")
+            result = review.record(
+                root,
+                "REVIEWED_BUNDLE_SHA256: x\nNEED_CONTEXT: a.py\nVERDICT: BLOCK\n",
+                session_id="s",
+            )
             self.assertEqual(result["status"], "escalated")
             self.assertEqual(result["context_round"], 2)
 

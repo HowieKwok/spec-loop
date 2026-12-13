@@ -322,15 +322,23 @@ class BundleTest(unittest.TestCase):
             p1, p2 = self.fake_git()
             with p1, p2:
                 bundle.build(root)
+            pending = state.read_json(root, state.REVIEW)
             first = review.record(
-                root, "NEED_CONTEXT: a.py\nVERDICT: BLOCK\n", session_id="s"
+                root,
+                "REVIEWED_BUNDLE_SHA256: %s\nNEED_CONTEXT: a.py\nVERDICT: BLOCK\n"
+                % pending["bundle_sha256"],
+                session_id="s",
             )
             self.assertEqual(first["status"], "need_context")
             self.assertEqual(first["context_round"], 1)
             with p1, p2:
                 bundle.build(root)
+            pending = state.read_json(root, state.REVIEW)
             second = review.record(
-                root, "NEED_CONTEXT: a.py\nVERDICT: BLOCK\n", session_id="s"
+                root,
+                "REVIEWED_BUNDLE_SHA256: %s\nNEED_CONTEXT: a.py\nVERDICT: BLOCK\n"
+                % pending["bundle_sha256"],
+                session_id="s",
             )
             self.assertEqual(second["status"], "escalated")
             self.assertEqual(second["context_round"], 2)

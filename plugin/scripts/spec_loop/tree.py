@@ -1,0 +1,580 @@
+"""P2b2 task-tree：tree.json/audit.json 与确定性审计。"""
+
+import hashlib
+import shutil
+import time
+from pathlib import Path
+
+from . import contract, scope, state
+from .mode import is_active
+
+MAX_DEPTH = 3
+MAX_CHILDREN = 8
+MAX_NODES = 20
+STATUSES = ("pending", "running", "done", "failed", "blocked")
+
+
+class TreeError(ValueError):
+    pass
+
+
+def _text(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise TreeError("%s must be a non-empty string" % name)
+    return value.strip()
+
+
+def _node(raw, index):
+    if not isinstance(raw, dict):
+        raise TreeError("nodes[%d] must be an object" % index)
+    node_id = _text(raw.get("id"), "nodes[%d].id" % index)
+    parent = raw.get("parent")
+    if parent is not None:
+        parent = _text(parent, "nodes[%d].parent" % index)
+    covers = raw.get("covers", [])
+    if not isinstance(covers, list):
+        raise TreeError("nodes[%d].covers must be a list" % index)
+    covers = [_text(item, "nodes[%d].covers" % index) for item in covers]
+    allowed = raw.get("allowed_paths")
+    if not isinstance(allowed, list) or not allowed:
+        raise TreeError("nodes[%d].allowed_paths must be a non-empty list" % index)
+    paths = []
+    for i, item in enumerate(allowed):
+        try:
+            paths.append(contract.check_path(item, "nodes[%d].allowed_paths[%d]" % (index, i)))
+        except ValueError as exc:
+            raise TreeError(str(exc))
+    status_value = raw.get("status", "pending")
+    if status_value not in STATUSES:
+        raise TreeError("nodes[%d].status is invalid" % index)
+    attempts = raw.get("attempts", 0)
+    if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
+        raise TreeError("nodes[%d].attempts must be a non-negative integer" % index)
+    evidence_ids = raw.get("evidence_ids", [])
+    if not isinstance(evidence_ids, list):
+        raise TreeError("nodes[%d].evidence_ids must be a list" % index)
+    return {
+        "id": node_id,
+        "parent": parent,
+        "covers": covers,
+        "allowed_paths": paths,
+        "status": status_value,
+        "attempts": attempts,
+        "evidence_ids": [str(item) for item in evidence_ids],
+    }
+
+
+def _edge(raw, index):
+    if not isinstance(raw, dict):
+        raise TreeError("edges[%d] must be an object" % index)
+    return {
+        "from": _text(raw.get("from"), "edges[%d].from" % index),
+        "to": _text(raw.get("to"), "edges[%d].to" % index),
+    }
+
+
+def normalize_payload(payload, task_id=None):
+    if not isinstance(payload, dict):
+        raise TreeError("tree payload must be a JSON object")
+    raw_nodes = payload.get("nodes")
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        raise TreeError("nodes must be a non-empty list")
+    raw_edges = payload.get("edges", [])
+    if not isinstance(raw_edges, list):
+        raise TreeError("edges must be a list")
+    dispatch = payload.get("dispatch_queue", [])
+    if not isinstance(dispatch, list):
+        raise TreeError("dispatch_queue must be a list")
+    baseline = payload.get("batch_baseline", {})
+    if not isinstance(baseline, dict):
+        raise TreeError("batch_baseline must be an object")
+    return {
+        "schema_version": 1,
+        "task_id": task_id,
+        "nodes": [_node(raw, i) for i, raw in enumerate(raw_nodes)],
+        "edges": [_edge(raw, i) for i, raw in enumerate(raw_edges)],
+        "dispatch_queue": dispatch,
+        "batch_baseline": baseline,
+        "revision": 1,
+        "updated_at": time.time(),
+    }
+
+
+def _check(check_id, status, detail):
+    return {"id": check_id, "status": status, "detail": detail}
+
+
+def _depth_map(nodes):
+    by_id = {node["id"]: node for node in nodes}
+    depths = {}
+
+    def visit(node_id, seen):
+        if node_id in depths:
+            return depths[node_id]
+        if node_id in seen or node_id not in by_id:
+            return None
+        parent = by_id[node_id].get("parent")
+        if parent is None:
+            depths[node_id] = 1
+            return 1
+        value = visit(parent, seen | {node_id})
+        if value is None:
+            return None
+        depths[node_id] = value + 1
+        return depths[node_id]
+
+    for node_id in by_id:
+        visit(node_id, set())
+    return depths
+
+
+def _has_edge_cycle(edges):
+    graph = {}
+    for edge in edges:
+        graph.setdefault(edge["from"], []).append(edge["to"])
+    visiting = set()
+    done = set()
+
+    def visit(node):
+        if node in visiting:
+            return True
+        if node in done:
+            return False
+        visiting.add(node)
+        for target in graph.get(node, ()):
+            if visit(target):
+                return True
+        visiting.remove(node)
+        done.add(node)
+        return False
+
+    return any(visit(node) for node in list(graph))
+
+
+def checks(tree, contract_value=None, items=None, include_evidence=True,
+           require_contract=True):
+    """返回 (checks, findings)。items 为 None 时只检查结构。"""
+    result = []
+    findings = []
+
+    def add(check_id, ok, detail, skip=False):
+        status = "skip" if skip else ("pass" if ok else "fail")
+        result.append(_check(check_id, status, detail))
+        if status == "fail":
+            findings.append("%s: %s" % (check_id, detail))
+
+    if not isinstance(tree, dict):
+        add("schema", False, "tree.json is not an object")
+        return result, findings
+    nodes = tree.get("nodes")
+    edges = tree.get("edges")
+    schema_ok = (
+        type(tree.get("schema_version")) is int
+        and tree.get("schema_version") == 1
+        and isinstance(nodes, list)
+        and bool(nodes)
+        and all(
+            isinstance(node, dict)
+            and isinstance(node.get("id"), str)
+            and bool(node.get("id").strip())
+            for node in nodes
+        )
+        and isinstance(edges, list)
+        and all(
+            isinstance(edge, dict)
+            and isinstance(edge.get("from"), str)
+            and isinstance(edge.get("to"), str)
+            for edge in edges
+        )
+    )
+    add("schema", schema_ok, "schema/task/nodes/edges")
+    if not schema_ok:
+        return result, findings
+
+    ids = [node.get("id") for node in nodes if isinstance(node, dict)]
+    unique_ok = len(ids) == len(nodes) and len(set(ids)) == len(ids) and all(ids)
+    add("node_ids", unique_ok, "node ids must be non-empty and unique")
+
+    fields_ok = True
+    fields_detail = "node fields valid"
+    for node in nodes:
+        if node.get("status") not in STATUSES:
+            fields_ok = False
+            fields_detail = "node %s status is invalid" % node.get("id")
+            break
+        if not isinstance(node.get("covers"), list):
+            fields_ok = False
+            fields_detail = "node %s covers must be a list" % node.get("id")
+            break
+        if not isinstance(node.get("evidence_ids"), list):
+            fields_ok = False
+            fields_detail = "node %s evidence_ids must be a list" % node.get("id")
+            break
+        if not isinstance(node.get("allowed_paths"), list) or not node.get("allowed_paths"):
+            fields_ok = False
+            fields_detail = "node %s allowed_paths must be a non-empty list" % node.get("id")
+            break
+        attempts = node.get("attempts", 0)
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 0:
+            fields_ok = False
+            fields_detail = "node %s attempts is invalid" % node.get("id")
+            break
+        parent = node.get("parent")
+        if parent is not None and not isinstance(parent, str):
+            fields_ok = False
+            fields_detail = "node %s parent must be a string or null" % node.get("id")
+            break
+    add("node_fields", fields_ok, fields_detail)
+
+    by_id = {node.get("id"): node for node in nodes if isinstance(node, dict)}
+    parent_ok = True
+    for node in nodes:
+        parent = node.get("parent")
+        if parent is not None and not isinstance(parent, str):
+            parent_ok = False
+            break
+        if node.get("id") == parent or (parent is not None and parent not in by_id):
+            parent_ok = False
+            break
+    add("parents", parent_ok, "parent must reference another node")
+
+    if len(nodes) > MAX_NODES:
+        # 先看总数，避免超长父子链在深度递归里触发 RecursionError。
+        depths = {}
+        max_depth = -1
+    else:
+        depths = _depth_map([node for node in nodes if isinstance(node, dict)])
+        max_depth = max(depths.values()) if depths else 0
+    children = {}
+    for node in nodes:
+        parent = node.get("parent")
+        if parent is not None:
+            children[parent] = children.get(parent, 0) + 1
+    limits_ok = (
+        parent_ok
+        and all(depths.get(node_id) is not None for node_id in ids)
+        and max_depth <= MAX_DEPTH
+        and all(count <= MAX_CHILDREN for count in children.values())
+        and len(nodes) <= MAX_NODES
+    )
+    add(
+        "limits",
+        limits_ok,
+        "depth<=%d, children<=%d, nodes<=%d (actual depth=%d nodes=%d)"
+        % (MAX_DEPTH, MAX_CHILDREN, MAX_NODES, max_depth, len(nodes)),
+    )
+    if len(nodes) > MAX_NODES:
+        # 节点数已超限，跳过 O(n^2) 的兄弟重叠检查。
+        return result, findings
+
+    edge_ok = True
+    seen_edges = set()
+    for edge in edges:
+        pair = (edge.get("from"), edge.get("to"))
+        if pair[0] not in by_id or pair[1] not in by_id or pair[0] == pair[1] or pair in seen_edges:
+            edge_ok = False
+            break
+        seen_edges.add(pair)
+    if edge_ok:
+        edge_ok = not _has_edge_cycle(edges)
+    add("edges", edge_ok, "edges must reference nodes, be unique and acyclic")
+
+    path_ok = True
+    path_detail = "allowed_paths valid"
+    for node in nodes:
+        allowed = node.get("allowed_paths")
+        if not isinstance(allowed, list) or not allowed:
+            path_ok = False
+            path_detail = "node %s allowed_paths must be a non-empty list" % node.get("id")
+            break
+        try:
+            paths = [
+                contract.check_path(item, "node %s" % node.get("id"))
+                for item in allowed
+            ]
+        except (ValueError, TypeError) as exc:
+            path_ok = False
+            path_detail = str(exc)
+            break
+        if contract_value:
+            for item in paths:
+                if any(
+                    scope.may_overlap(item, forbidden)
+                    for forbidden in contract_value.get("forbidden_paths", [])
+                ):
+                    path_ok = False
+                    path_detail = "node %s path overlaps forbidden: %s" % (
+                        node.get("id"),
+                        item,
+                    )
+                    break
+        if not path_ok:
+            break
+    add("paths", path_ok, path_detail)
+
+    sibling_ok = True
+    sibling_detail = "sibling paths are disjoint"
+    groups = {}
+    for node in nodes:
+        groups.setdefault(node.get("parent"), []).append(node)
+    for group in groups.values():
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                left_paths = group[i].get("allowed_paths")
+                right_paths = group[j].get("allowed_paths")
+                if not isinstance(left_paths, list) or not isinstance(right_paths, list):
+                    continue
+                for left in left_paths:
+                    for right in right_paths:
+                        if scope.may_overlap(left, right):
+                            sibling_ok = False
+                            sibling_detail = "%s and %s overlap: %s / %s" % (
+                                group[i]["id"],
+                                group[j]["id"],
+                                left,
+                                right,
+                            )
+                            break
+                    if not sibling_ok:
+                        break
+                if not sibling_ok:
+                    break
+            if not sibling_ok:
+                break
+    add("siblings", sibling_ok, sibling_detail)
+
+    if contract_value is None:
+        add(
+            "coverage",
+            False,
+            "contract.json missing",
+            skip=not require_contract,
+        )
+    else:
+        acceptance = {
+            item.get("id")
+            for item in contract_value.get("acceptance", [])
+            if isinstance(item, dict)
+        }
+        covered = set()
+        coverage_ok = True
+        coverage_detail = "all acceptance ids covered"
+        for node in nodes:
+            covers = node.get("covers")
+            if not isinstance(covers, list):
+                continue
+            for cover in covers:
+                if cover not in acceptance:
+                    coverage_ok = False
+                    coverage_detail = "unknown acceptance id: %s" % cover
+                    break
+                covered.add(cover)
+            if not coverage_ok:
+                break
+        missing = sorted(acceptance - covered)
+        if missing:
+            coverage_ok = False
+            coverage_detail = "uncovered acceptance ids: %s" % ", ".join(missing)
+        add("coverage", coverage_ok, coverage_detail)
+
+    if not include_evidence:
+        add("done_evidence", True, "not checked at init", skip=True)
+    elif items is None:
+        add("done_evidence", False, "evidence not loaded")
+    else:
+        evidence_map = {
+            item.get("id"): item for item in items if isinstance(item, dict)
+        }
+        done_ok = True
+        done_detail = "done nodes have passing evidence"
+        for node in nodes:
+            if node.get("status") != "done":
+                continue
+            ids = node.get("evidence_ids")
+            if not isinstance(ids, list) or not ids:
+                done_ok = False
+                done_detail = "done node %s has no evidence" % node.get("id")
+                break
+            bad = []
+            for evidence_id in ids:
+                item = evidence_map.get(evidence_id)
+                if item is None:
+                    bad.append("%s missing" % evidence_id)
+                elif item.get("outcome") != "pass":
+                    bad.append("%s outcome=%s" % (evidence_id, item.get("outcome")))
+            if bad:
+                done_ok = False
+                done_detail = "done node %s evidence invalid: %s" % (
+                    node.get("id"),
+                    ", ".join(bad),
+                )
+                break
+        add("done_evidence", done_ok, done_detail)
+    return result, findings
+
+
+def _result(items):
+    return "fail" if any(item["status"] == "fail" for item in items) else "pass"
+
+
+def _active(root, session_id=None):
+    mode = state.read_mode(root)
+    if not is_active(
+        mode,
+        session_id or (mode or {}).get("session_id"),
+        project_root=root,
+    ):
+        raise TreeError("spec-loop is not active in this project")
+    return mode
+
+
+def init(root, payload, dry_run=False, session_id=None):
+    tree = normalize_payload(payload, None)
+    contract_value = state.read_contract(root)
+    items = state.read_evidence(root)
+    if dry_run:
+        result_checks, findings = checks(
+            tree,
+            contract_value,
+            items,
+            include_evidence=False,
+            require_contract=False,
+        )
+        return {
+            "dry_run": True,
+            "tree": tree,
+            "checks": result_checks,
+            "result": _result(result_checks),
+            "findings": findings,
+        }
+
+    mode = _active(root, session_id)
+    if mode.get("kind") != "tree":
+        raise TreeError("arm --kind tree first")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise TreeError("state is busy; retry")
+        mode = _active(root, session_id)
+        if mode.get("kind") != "tree":
+            raise TreeError("arm --kind tree first")
+        tree["task_id"] = mode.get("task_id")
+        contract_value = state.read_contract(root)
+        if contract_value and contract_value.get("task_id") != mode.get("task_id"):
+            raise TreeError("contract belongs to another task")
+        result_checks, findings = checks(
+            tree,
+            contract_value,
+            state.read_evidence(root),
+            include_evidence=False,
+            require_contract=False,
+        )
+        if _result(result_checks) != "pass":
+            raise TreeError("tree init rejected: %s" % "; ".join(findings))
+        state.store(root).write(state.TREE, tree)
+        try:
+            (Path(state.state_dir(root)) / state.AUDIT).unlink()
+        except OSError:
+            pass
+    return {
+        "dry_run": False,
+        "tree": tree,
+        "checks": result_checks,
+        "result": "pass",
+        "findings": [],
+        "path": state.store(root).path(state.TREE),
+    }
+
+
+def audit(root, session_id=None):
+    _active(root, session_id)
+    tree = state.read_json(root, state.TREE)
+    if not tree:
+        raise TreeError("tree.json not found; run tree init first")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise TreeError("state is busy; retry")
+        mode = _active(root, session_id)
+        tree = state.read_json(root, state.TREE)
+        if not tree:
+            raise TreeError("tree.json not found; run tree init first")
+        if tree.get("task_id") != mode.get("task_id"):
+            raise TreeError("tree belongs to another task")
+        contract_value = state.read_contract(root)
+        try:
+            result_checks, findings = checks(
+                tree, contract_value, state.read_evidence(root), include_evidence=True
+            )
+        except Exception as exc:
+            result_checks = [_check("schema", "fail", "tree checks crashed: %s" % exc)]
+            findings = ["schema: tree checks crashed: %s" % exc]
+        audit_value = {
+            "schema_version": 1,
+            "task_id": mode.get("task_id"),
+            "tree_sha256": hashlib.sha256(
+                state.canonical(tree).encode("utf-8")
+            ).hexdigest(),
+            "checks": result_checks,
+            "result": _result(result_checks),
+            "findings": findings,
+            "updated_at": time.time(),
+            "revision": int((state.read_json(root, state.AUDIT) or {}).get("revision") or 0) + 1,
+        }
+        state.store(root).write(state.AUDIT, audit_value)
+    return audit_value
+
+
+def status(root):
+    mode = state.read_mode(root) or {}
+    tree = state.read_json(root, state.TREE) or {}
+    audit = state.read_json(root, state.AUDIT) or {}
+    nodes = tree.get("nodes") if isinstance(tree.get("nodes"), list) else []
+    counts = {}
+    for node in nodes:
+        if isinstance(node, dict):
+            counts[node.get("status", "unknown")] = counts.get(node.get("status", "unknown"), 0) + 1
+    tree_hash = None
+    if tree:
+        tree_hash = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
+    return {
+        "active": bool(
+            mode
+            and is_active(mode, mode.get("session_id"), project_root=root)
+        ),
+        "kind": mode.get("kind"),
+        "task_id": mode.get("task_id"),
+        "nodes": len(nodes),
+        "status": counts,
+        "audit_result": audit.get("result"),
+        "audit_stale": bool(
+            tree_hash and audit and audit.get("tree_sha256") != tree_hash
+        ),
+    }
+
+
+def close(root, session_id=None):
+    mode = _active(root, session_id)
+    if mode.get("kind") != "tree":
+        raise TreeError("active task is not a tree task")
+    if not state.read_json(root, state.TREE):
+        raise TreeError("tree.json not found")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise TreeError("state is busy; retry")
+        mode = _active(root, session_id)
+        if mode.get("kind") != "tree":
+            raise TreeError("active task is not a tree task")
+        tree = state.read_json(root, state.TREE)
+        if not tree:
+            raise TreeError("tree.json not found")
+        task_id = state.safe_task_id(mode.get("task_id"))
+        archive = Path(state.state_dir(root)) / "archive" / task_id / "tree-close"
+        if archive.exists():
+            archive = archive.with_name("tree-close-%d" % int(time.time()))
+        archive.mkdir(parents=True, exist_ok=True)
+        for name in (state.TREE, state.AUDIT):
+            source = Path(state.state_dir(root)) / name
+            if source.exists():
+                shutil.move(str(source), str(archive / name))
+        mode["kind"] = "change"
+        state.write_mode(root, mode)
+    return {"closed": True, "kind": "change", "archived": str(archive)}

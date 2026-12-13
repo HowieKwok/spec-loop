@@ -8,13 +8,14 @@ from .mode import is_active
 
 VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|BLOCK)\s*$")
 NEED_RE = re.compile(r"^NEED_CONTEXT:\s*(.+)$")
+REVIEWED_RE = re.compile(r"^REVIEWED_BUNDLE_SHA256:\s*(\S+)\s*$")
 
 
 class ReviewError(ValueError):
     pass
 
 
-def parse(text):
+def parse(text, expected_bundle_sha=None):
     lines = [line.rstrip() for line in (text or "").splitlines() if line.strip()]
     if not lines:
         raise ReviewError("review output is empty")
@@ -24,13 +25,24 @@ def parse(text):
     verdict = match.group(1)
     need = []
     blockers = 0
+    reviewed = []
     for line in lines:
+        reviewed_match = REVIEWED_RE.match(line.strip())
+        if reviewed_match:
+            reviewed.append(reviewed_match.group(1))
         need_match = NEED_RE.match(line.strip())
         if need_match:
             need.extend(p.strip() for p in need_match.group(1).split(",") if p.strip())
         parts = [p.strip() for p in line.split("|")]
         if parts and parts[-1] == "blocker":
             blockers += 1
+    if expected_bundle_sha is not None:
+        if len(reviewed) != 1:
+            raise ReviewError(
+                "review must include exactly one REVIEWED_BUNDLE_SHA256 line"
+            )
+        if reviewed[0] != expected_bundle_sha:
+            raise ReviewError("reviewed bundle sha does not match pending bundle")
     if verdict == "PASS" and (blockers or need):
         raise ReviewError("VERDICT: PASS conflicts with blocker/NEED_CONTEXT lines")
     if verdict == "PASS":
@@ -74,7 +86,7 @@ def record(root, text, agent_id=None, session_id=None):
         if pending.get("task_id") and pending["task_id"] != (mode or {}).get("task_id"):
             raise ReviewError("review belongs to another task")
 
-        result = parse(text)
+        result = parse(text, expected_bundle_sha=pending.get("bundle_sha256"))
         review = dict(pending)
         review["verdict"] = result["verdict"]
         review["blockers"] = result["blockers"]

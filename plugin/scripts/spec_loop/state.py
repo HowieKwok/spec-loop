@@ -9,9 +9,9 @@ import time
 import uuid
 from pathlib import Path
 
-from .mode import is_active
+from .mode import TTL_SECONDS, is_active
 from .paths import state_dir
-from .store import Store
+from .store import Store, replace
 
 MODE = "mode.json"
 CONTRACT = "contract.json"
@@ -46,20 +46,31 @@ def ensure_state(root):
     return directory
 
 
-def write_requirement(root, text):
+def write_text(root, name, text):
+    """原子写 UTF-8 文本状态文件（0600）。"""
     ensure_state(root)
-    target = store(root).path(REQUIREMENT)
+    target = store(root).path(name)
     tmp = target + ".%d.tmp" % os.getpid()
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, target)
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        replace(tmp, target)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     return target
+
+
+def write_requirement(root, text):
+    return write_text(root, REQUIREMENT, text)
 
 
 TASK_FILES = (
@@ -77,14 +88,25 @@ TASK_FILES = (
 )
 
 
+def safe_task_id(value):
+    """把任务 id 限制成安全的单级目录名。"""
+    raw = str(value or ("old-%d" % int(time.time())))
+    task_id = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64] or (
+        "old-%d" % int(time.time())
+    )
+    if task_id in (".", "..") or not task_id.strip("."):
+        # 防止 archive/<task_id> 退到状态目录或更上层。
+        task_id = "old-%d" % int(time.time())
+    return task_id
+
+
 def archive_task(root):
     """新任务开始前归档旧任务文件，避免继承旧契约/证据。"""
     directory = state_dir(root)
     if not directory.exists():
         return None
     mode = read_mode(root) or {}
-    raw = str(mode.get("task_id") or ("old-%d" % int(time.time())))
-    task_id = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64] or ("old-%d" % int(time.time()))
+    task_id = safe_task_id(mode.get("task_id"))
     targets = [directory / name for name in TASK_FILES if (directory / name).exists()]
     for extra in ("queue", "logs"):
         if (directory / extra).exists():
@@ -126,7 +148,10 @@ def read_mode(root):
 def write_mode(root, mode):
     ensure_state(root)
     mode["revision"] = int(mode.get("revision") or 0) + 1
-    mode["updated_at"] = now()
+    at = now()
+    # 每次成功写状态都刷新空闲截止时间，避免 expires_at 变成固定总时长上限。
+    mode["updated_at"] = at
+    mode["expires_at"] = at + TTL_SECONDS
     store(root).write(MODE, mode)
     return mode
 

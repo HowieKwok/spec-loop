@@ -97,8 +97,13 @@ class CliP2bTest(unittest.TestCase):
         self.assertEqual(result["review"]["status"], "pending")
         self.assertTrue((state_dir(self.root) / "review-bundle.md").exists())
 
+        pending = state.read_json(self.root, state.REVIEW)
         review_file = self.root / "review.txt"
-        review_file.write_text("file:1 | a | b | c | minor\nVERDICT: PASS\n", encoding="utf-8")
+        review_file.write_text(
+            "REVIEWED_BUNDLE_SHA256: %s\nfile:1 | a | b | c | minor\nVERDICT: PASS\n"
+            % pending["bundle_sha256"],
+            encoding="utf-8",
+        )
         code, out, err = self.call(["review", "record", "--file", str(review_file)])
         self.assertEqual(code, 0, err)
         review = json.loads(out)
