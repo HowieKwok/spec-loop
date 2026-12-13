@@ -1,6 +1,75 @@
 ---
 description: 仅在用户输入 /spec-loop:task-tree 时执行：把复杂长任务拆成可并行节点并做树级审计。
 argument-hint: "[复杂长任务目标]"
+disable-model-invocation: true
 ---
 
-P0 骨架占位。正式流程在 P5 实现；实现前不要依赖本命令执行。
+# /spec-loop:task-tree 任务树
+
+用户已手动输入本命令。把复杂长任务拆成可独立验收、可并行执行的节点，并在整树范围做审计与门禁。状态只走 `spec-loop` CLI，不要手写 `tree.json`、`audit.json` 或任何状态文件。
+
+## 何时使用
+
+- 使用：目标包含 ≥2 个可并行或强依赖的子任务，单节点可独立测试，整树需要范围隔离。
+- 不使用：单文件小改、无法拆分验收、只读评审；后者用 `/spec-loop:preflight` 或普通 `trusted-change`。
+
+## 1. 建树任务与契约
+
+- 每条 Bash 调用内先按 `trusted-change` 定义 `SL`：优先 PATH 上的 `spec-loop`，否则用插件或安装缓存启动器；变量不跨调用保留，启动器含空格时直接 `sh "<启动器>"`。CLI 不可达时停止，不要手写状态。
+- 若已有活跃任务，先说明并征得同意，再 `$SL arm --takeover --kind tree --goal "<整树目标>"`；否则 `$SL arm --kind tree --goal "<整树目标>"`。
+- 工作树脏时 `arm` 会拒绝；确需保留既有改动时加 `--allow-dirty`，并把改动写进契约基线说明。
+- 先向用户展示契约草案（acceptance、allowed_paths、test_commands）与树草案，取得明确确认后再 `$SL contract init --stdin-json`、`$SL contract confirm --yes` 与 `tree init`。`acceptance` 是整树验收；`allowed_paths` 必须覆盖所有节点的 `allowed_paths`；节点的 `covers` 引用 acceptance id。
+- 契约未确认时 Hook 拒绝 worker 编辑，gate 的 contract 检查会失败；契约缺失时 `tree audit` 也会失败。
+
+## 2. 树草案
+
+先给用户展示草案并得到确认，再写状态。节点字段：
+
+- `id`：稳定短标识。
+- `parent`：父节点 id；根节点省略。
+- `covers`：对应的契约验收 id。
+- `allowed_paths`：该节点允许修改的项目内路径；必须落在契约 `allowed_paths` 内；同父节点之间不得重叠。
+- 可选 `status`（默认 pending）、`attempts`、`evidence_ids`。
+
+边 `edges` 用 `{from, to}` 表示依赖。`dispatch_queue` 的每个元素是 `{node_id, status: "pending"}`，按数组顺序派发；`edges` 只表达依赖，调度者必须保证被依赖节点先完成。`batch_baseline` 记录批次基线。
+
+约束：节点 ≤20、深度 ≤3、每个父节点子节点 ≤8；所有节点 `covers` 的并集必须覆盖契约全部验收；同父节点路径不重叠；依赖无环；`allowed_paths` 不得落在状态目录或 `.git`。
+
+确定性检查覆盖 schema、节点 id/parent、数量/深度、依赖环、路径格式与 forbidden 重叠、同父（多个根节点也视为同级）路径与 covers 并集。done 证据只在 `tree audit` 与 gate 检查，`tree init`/`--dry-run` 不校验。节点 `allowed_paths` 是否落在契约 `allowed_paths` 内不在确定性检查中，必须由用户与 `tree-auditor` 核对。
+
+## 3. 初始化与审计
+
+1. 首选 `$SL tree init --stdin-json <<'JSON' ... JSON`；草案文件已存在于允许路径时可用 `--file`。先用 `--dry-run` 自检。
+2. 初始化被拒时按 findings 修草案，不要绕过。
+3. `$SL tree audit` 跑确定性审计；FAIL 时修树并重新 init/audit。语义审计在全部节点完成后执行，见第 5 节。
+
+## 4. 派发 worker
+
+- 按 `dispatch_queue` 顺序并行启动 `spec-loop:tree-worker`；非锁超时时 SubagentStart 会自动认领 pending 节点并注入节点与 `allowed_paths`。
+- 每批 worker 启动后、下一批派发前，只读 `tree.json` 的 `dispatch_queue`，核对刚派发节点已变为 `status=running` 且 `agent_id`、`claimed_at` 非空；最后一批派发后也要核对。节点仍是 pending 或没有绑定时，说明认领失败，停止后续派发并人工处理。
+- 检查 `~/.claude/spec-loop/errors.log` 在本次派发时间段内是否新增 `LOCK_TIMEOUT`；只看新增记录，不要被历史或其他项目的记录误判。
+- 不要手工改树状态或给 worker 指定越界路径。
+- worker 只有文件编辑与只读工具，没有 Bash，不运行测试命令；done 节点的证据来自 Hook 自动记录的编辑证据，SubagentStop 会把它绑定到节点。
+- worker 末行必须是：
+
+```text
+NODE_STATUS: done|blocked|failed
+```
+
+- `blocked`/`failed` 节点先查明原因，再决定重试、改树或升级给用户；不要静默跳过。
+
+## 5. 整树交付
+
+1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。gate 不校验节点终态，必须逐节点读 `tree.json` 确认 `status=done`。
+2. 重跑 `$SL tree audit`，让确定性检查与 done 证据对应最终树；再启动 `spec-loop:tree-auditor` 做语义审计。审计者只读，末行 `AUDIT: PASS|FAIL`；FAIL 时修树并重新 audit/复审，不要 `tree close`。
+3. 在 `kind=tree` 时完成 bundle、独立审查、gate 与 report；gate 的 tree 检查要求 audit 的树哈希与当前树一致，report 会读取节点状态。
+4. 全部门禁通过后再 `$SL tree close`；它归档 tree/audit 并把任务 kind 改回 change。
+5. 给用户的四段交付说明必须列出节点状态、covers 覆盖、越界与未验证项。
+
+## 硬规则
+
+- 状态只走 CLI；不手写 `tree.json`、`audit.json`、`mode.json`。
+- 节点只改自身 `allowed_paths`，且必须在契约范围内；需要越界时暂停并征求用户。
+- 存在 pending/running/failed/blocked 节点时不得关闭或宣称完成；gate 不拦截节点终态，必须人工核对 `tree.json`。
+- 不 commit、不 push；提交由用户手动完成。
+- 当前 bundle 尚未拼入节点摘要与验收覆盖，必须在给用户的四段交付说明中写明这一盲区。

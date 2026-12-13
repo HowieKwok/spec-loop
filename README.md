@@ -14,11 +14,11 @@
 - 审查包与独立审查结果落盘。
 - 交付门禁：契约、HEAD、范围、测试证据、审查哈希、树审计。
 - Hook 矩阵：`SessionStart`、`SubagentStart`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`SubagentStop`、`Stop`。
-- `trusted-change` 技能正文与四份 reference、`adversarial-reviewer` 审查契约、`/spec-loop:preflight` 命令正文。
+- `trusted-change` 技能正文与四份 reference、`adversarial-reviewer` 审查契约、`/spec-loop:preflight` 命令正文、`task-tree` 命令与 `tree-worker`/`tree-auditor` 代理正文。
 
 尚未完成：
 
-- `task-tree` 命令正文仍是占位，完整并行派发、worker/auditor 语义审计与 ownership 归属仍在开发中。
+- tree 的并行派发与 ownership 仍属 best-effort；bundle 尚未拼入节点摘要与验收覆盖。
 - 不要在生产项目依赖当前版本。
 
 ## 目标流程

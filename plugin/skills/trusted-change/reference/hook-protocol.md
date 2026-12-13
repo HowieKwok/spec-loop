@@ -89,4 +89,4 @@
 - 启动器路径与 `HOME` 中的 MSYS `/c/...`、反斜杠 `installPath` 会归一化为 Windows 绝对路径；归一化只影响信任匹配，不改变实际执行的 shell 命令。
 - Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
 - static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
-- tree 的完整并行派发、ownership 与语义审计仍未完成。
+- tree 的并行派发与 ownership 仍属 best-effort；bundle 尚未拼入节点摘要与验收覆盖；worker/auditor 语义审计正文已实现，但真实并行会话未完整实测。

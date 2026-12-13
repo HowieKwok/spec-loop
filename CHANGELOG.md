@@ -8,6 +8,7 @@
 - `adversarial-reviewer` 只读审查契约：bundle 优先、`REVIEWED_BUNDLE_SHA256` 回显、`VERDICT` 与 `NEED_CONTEXT` 输出。
 - `/spec-loop:preflight` 命令正文：手动触发、只评审方案、不写状态。
 - 技能、代理与命令正文契约测试，锁住 frontmatter、关键段落与 README 无阶段编号。
+- task-tree 命令与 tree-worker/tree-auditor 代理正文：树草案、初始化/审计、并行派发、`NODE_STATUS`/`AUDIT` 契约与整树交付规则。
 
 ### Fixed
 
@@ -30,6 +31,8 @@
 - 新增 MSYS `HOME=/c/...`、反斜杠 `installPath` 与无 `sort -V` 的回归用例。
 - 新增只有 `py -3` 启动器的清单回退用例，以及 `stage` 各阶段的展示用例。
 - 新增工作树/HEAD 变化后 `stage` 退回 review 的回归用例，并覆盖指纹计算失败时的保守回退；既有 `stage` 用例补齐 gate 指纹与审查包字段。
+- 补记上一任务：新增仅磁盘 `review-bundle.md` 变化时 `stage` 退回 review 的回归断言。
+- 新增 task-tree 命令与 tree-worker/tree-auditor 代理正文契约测试。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 
 ## 0.1.0 — 2026-12-12
