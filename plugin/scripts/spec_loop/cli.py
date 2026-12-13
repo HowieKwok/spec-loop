@@ -136,6 +136,7 @@ def cmd_status(args, env, stdout):
             "project_root": None,
             "session_id": None,
             "phase": None,
+            "stage": None,
             "goal": None,
             "allowed_paths": 0,
             "test_commands": 0,
@@ -150,8 +151,8 @@ def cmd_status(args, env, stdout):
         _print(stdout, summary)
     else:
         stdout.write(
-            "active=%s kind=%s task=%s phase=%s\n"
-            % (summary.get("active"), summary.get("kind"), summary.get("task_id"), summary.get("phase"))
+            "active=%s kind=%s task=%s phase=%s stage=%s\n"
+            % (summary.get("active"), summary.get("kind"), summary.get("task_id"), summary.get("phase"), summary.get("stage"))
         )
         if summary.get("evidence"):
             stdout.write("evidence=%s\n" % summary["evidence"])

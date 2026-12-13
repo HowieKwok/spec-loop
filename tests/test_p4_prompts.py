@@ -110,8 +110,11 @@ class SkillTest(unittest.TestCase):
             "installed_plugins.json",
             "installPath",
             "CLAUDE_PLUGIN_ROOT",
+            "PYTHONUTF8=1",
         ):
             self.assertIn(needle, body)
+        # UTF-8 必须在任何 Python 探测之前生效。
+        self.assertLess(body.find("export PYTHONUTF8=1"), body.find("python -c"))
 
     def skill_script(self):
         _, body = frontmatter(SKILL)
@@ -217,6 +220,44 @@ class SkillTest(unittest.TestCase):
             proc = self.run_skill(self.skill_env(home))
             self.assertEqual(proc.returncode, 1)
             self.assertIn("不可达", proc.stderr)
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_uses_py_launcher_manifest(self):
+        """只有 py -3 启动器时，installPath 分支仍应可用。"""
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            install = home / "PluginCache" / "spec-loop"
+            scripts = install / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text(
+                "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+            )
+            plugins = home / ".claude" / "plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "installed_plugins.json").write_text(
+                json.dumps(
+                    {
+                        "plugins": {
+                            "spec-loop@spec-loop": [{"installPath": str(install)}]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            environment = self.skill_env(home, python_name="py")
+            # PATH 只有 py；模拟 Windows py 启动器吞掉 -3 参数。
+            real = shutil.which("python") or shutil.which("python3")
+            wrapper = home / "bin" / "py"
+            wrapper.write_text(
+                '#!/bin/sh\n[ "$1" = "-3" ] || exit 2\nshift\nexec "%s" "$@"\n'
+                % real.replace("\\", "/"),
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o755)
+            proc = self.run_skill(environment)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("PluginCache/spec-loop/scripts/spec-loop", proc.stdout)
+            self.assertIn("LAUNCHED", proc.stdout)
 
     @unittest.skipUnless(shutil.which("sh"), "sh not available")
     def test_cli_fallback_uses_config_dir_cache(self):

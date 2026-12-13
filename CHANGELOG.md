@@ -16,6 +16,8 @@
 - 修正 Hook 协议中 `source=clear` 与锁超时的歧义：clear 锁超时返回 `{}`、不改状态；锁超时活跃上下文仅适用于非 clear。
 - Windows Git Bash 的 `HOME=/c/...` 与反斜杠 `installPath` 在技能回退与守卫信任集中归一化，避免合法 CLI heredoc 被 fail-closed 拒绝。
 - 无 GNU `sort -V` 时按版本数字元组选择最新缓存，避免字典序把 `0.9.0` 排在 `0.10.0` 之后。
+- `trusted-change` 回退链的 `installPath` 分支补 `py -3`，并在缓存探测前设置 `PYTHONUTF8=1`，覆盖只有 `py` 启动器与非 UTF-8 代码页的 Windows。
+- `status --json` 新增 `stage`，表示 `contract`/`change`/`review`/`gate`/`report` 流程阶段；`phase` 仍只表示契约阶段。
 
 ### Tests
 
@@ -24,6 +26,7 @@
 - 锁超时用例区分活跃上下文与接管提示，并断言 `revision`/`updated_at` 未变。
 - 补齐 `forbidden_paths` 编辑与相对路径 shell 写入的负向用例。
 - 新增 MSYS `HOME=/c/...`、反斜杠 `installPath` 与无 `sort -V` 的回归用例。
+- 新增只有 `py -3` 启动器的清单回退用例，以及 `stage` 各阶段的展示用例。
 
 ## 0.1.0 — 2026-12-12
 

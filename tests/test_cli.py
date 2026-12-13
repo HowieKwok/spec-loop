@@ -146,6 +146,10 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(contract["confirmed_at"])
         self.assertTrue(contract["hash"])
 
+        code, out, err = self.call(["status", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["stage"], "contract")
+
         code, out, err = self.call(["contract", "confirm", "--yes"])
         self.assertEqual(code, 0, err)
         self.assertIsNotNone(json.loads(out)["confirmed_at"])
@@ -160,6 +164,114 @@ class CliTest(unittest.TestCase):
         summary = json.loads(out)
         self.assertTrue(summary["active"])
         self.assertEqual(summary["phase"], "red")
+        self.assertEqual(summary["stage"], "change")
+
+    def test_status_stage_tracks_flow(self):
+        mode = self.arm()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        task_id = mode["task_id"]
+        contract_hash = contract["hash"]
+        self.call(["contract", "confirm", "--yes"])
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "change"
+        )
+        # Stop Hook 自动写 gate 的失败快照不应推进阶段。
+        state.store(self.root).write(
+            state.GATE, {"result": "fail", "contract_hash": contract_hash}
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "change"
+        )
+        # 旧任务/旧契约的产物不应推进阶段。
+        state.store(self.root).write(
+            state.REVIEW,
+            {"status": "pass", "task_id": "old", "contract_hash": "old"},
+        )
+        state.store(self.root).write(
+            state.GATE, {"result": "pass", "contract_hash": "old"}
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "change"
+        )
+        state.store(self.root).write(
+            state.REVIEW,
+            {
+                "status": "pass",
+                "task_id": task_id,
+                "contract_hash": contract_hash,
+                "bundle_sha256": "b1",
+            },
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+        )
+        state.store(self.root).write(
+            state.GATE,
+            {
+                "result": "pass",
+                "contract_hash": contract_hash,
+                "review_bundle_sha256": "b1",
+            },
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
+        )
+        # 重建 bundle 后 review 回到 pending，stage 应退回 review。
+        state.store(self.root).write(
+            state.REVIEW,
+            {
+                "status": "pending",
+                "task_id": task_id,
+                "contract_hash": contract_hash,
+                "bundle_sha256": "b2",
+            },
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+        )
+        state.store(self.root).write(
+            state.REVIEW,
+            {
+                "status": "pass",
+                "task_id": task_id,
+                "contract_hash": contract_hash,
+                "bundle_sha256": "b2",
+            },
+        )
+        state.store(self.root).write(
+            state.GATE,
+            {
+                "result": "pass",
+                "contract_hash": contract_hash,
+                "review_bundle_sha256": "b2",
+            },
+        )
+        state.write_text(self.root, state.REPORT, "# report\n")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
+
+    def test_status_stage_report_without_review(self):
+        self.arm()
+        draft_no_review = dict(draft())
+        draft_no_review["review_required"] = False
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft_no_review))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        self.call(["contract", "confirm", "--yes"])
+        state.store(self.root).write(
+            state.GATE,
+            {"result": "pass", "contract_hash": contract["hash"]},
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
+        )
+        state.write_text(self.root, state.REPORT, "# report\n")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
 
     def test_second_task_does_not_inherit_contract(self):
         self.arm()
@@ -172,6 +284,7 @@ class CliTest(unittest.TestCase):
         code, out, err = self.call(["status", "--json"])
         self.assertEqual(code, 0, err)
         self.assertIsNone(json.loads(out)["phase"])
+        self.assertIsNone(json.loads(out)["stage"])
         self.assertTrue((state_dir(self.root) / "archive").exists())
 
     def test_contract_hash_stable_across_confirm_and_red(self):

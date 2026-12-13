@@ -243,6 +243,37 @@ def status_summary(root):
     effective = is_active(
         mode, mode.get("session_id") if mode else None, project_root=root
     ) if mode else False
+    # stage 表示流程阶段；phase 仍只表示契约阶段（init/red）。
+    # Stop Hook 也会写 gate.json，因此只认通过且属于当前契约的产物。
+    current_hash = contract.get("hash")
+    review_current = (
+        review.get("task_id") == mode.get("task_id")
+        and review.get("contract_hash") == current_hash
+    )
+    review_optional = contract.get("review_required") is False
+    # gate pass 必须对应同一轮审查包；重建 bundle 后应回到 review。
+    review_ready = review_optional or (
+        review_current
+        and review.get("status") == "pass"
+        and review.get("bundle_sha256") == gate.get("review_bundle_sha256")
+    )
+    gate_current = (
+        gate.get("contract_hash") == current_hash
+        and gate.get("result") == "pass"
+        and review_ready
+    )
+    stage = None
+    if contract:
+        if gate_current and Path(store(root).path(REPORT)).is_file():
+            stage = "report"
+        elif gate_current:
+            stage = "gate"
+        elif review_current:
+            stage = "review"
+        elif contract.get("confirmed_at"):
+            stage = "change"
+        else:
+            stage = "contract"
     return {
         "active": effective,
         "kind": mode.get("kind"),
@@ -250,6 +281,7 @@ def status_summary(root):
         "project_root": mode.get("project_root"),
         "session_id": mode.get("session_id"),
         "phase": contract.get("phase"),
+        "stage": stage,
         "goal": contract.get("goal"),
         "allowed_paths": len(contract.get("allowed_paths", [])),
         "test_commands": len(contract.get("test_commands", [])),

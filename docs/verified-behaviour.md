@@ -84,6 +84,7 @@
 | 项 | 说明 |
 |---|---|
 | `CLAUDE_PLUGIN_ROOT` 在技能/命令的 Bash 中是否展开 | Hook 命令已验证展开；技能/命令的 Bash 环境不保证存在。技能现回退到安装缓存与 `installed_plugins.json`，缓存/清单分支有单测；真实技能 Bash 未逐一实测。 |
+| 只有 `py -3` 启动器的 Windows + 非 UTF-8 代码页 | `installPath` 分支的 `py -3` 与缓存探测前的 `PYTHONUTF8=1` 有单测；真实 ANSI 代码页与仅 `py` 的交互环境未实机验证。 |
 | `SessionStart source=clear/compact` | 真实 payload 只实测了 startup/resume；clear/compact 没有等价的 `-p` 触发方式。clear + 锁超时状态机已有单测。 |
 | Windows Git Bash 的 `HOME=/c/...` 技能回退 | 已由单测/脚本实测覆盖：`HOME` 为 `/c/...` 时缓存与清单分支可用；真实交互会话仍属 E2E 范围。 |
 | 交互式 TUI 的 Hook 信任与通知显示 | 只用 `-p` 测过。 |

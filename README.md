@@ -72,6 +72,8 @@ spec-loop tree close
 
 `arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。
 
+`status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。
+
 `trusted-change` 的 CLI 回退链依次探测 PATH、`CLAUDE_PLUGIN_ROOT`、安装缓存最新版本与 `installed_plugins.json` 的 `installPath`。`contract init --stdin-json` 只对单引号定界符（`<<'JSON'`）的 heredoc 正文按数据对待：只有主会话的单条受控 CLI 调用可跳过禁止路径字面量扫描；启动器路径必须落在项目 `plugin/scripts`、`CLAUDE_PLUGIN_ROOT`、安装缓存或 `installPath`，子代理不享受豁免；未加引号/双引号定界符、尾随 `;`、`&&`、管道、重定向、注释或引号内的伪 heredoc 仍按普通 shell 拒绝。
 
 ## Hook 矩阵

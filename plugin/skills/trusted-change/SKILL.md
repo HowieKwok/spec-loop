@@ -16,6 +16,7 @@ if command -v spec-loop >/dev/null 2>&1; then SL=spec-loop
 elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$CLAUDE_PLUGIN_ROOT/scripts/spec-loop" ]; then
   SL="sh $CLAUDE_PLUGIN_ROOT/scripts/spec-loop"
 else
+  export PYTHONUTF8=1
   cache_root="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache/spec-loop/spec-loop"
   latest=$(ls -1d "$cache_root"/*/ 2>/dev/null | sort -V 2>/dev/null | tail -n 1)
   version_py='import re,sys; lines=sys.stdin.read().splitlines(); key=lambda s:[int(x) for x in re.findall(r"\d+", s.rstrip("/").rsplit("/",1)[-1])]; print(max(lines,key=key) if lines else "")'
@@ -30,6 +31,9 @@ else
     install_path=$(python -c 'import json,os,re,sys; p=sys.argv[1]; p=p[1].upper()+":"+p[2:] if os.name=="nt" and re.match(r"^/[A-Za-z]/",p) else p; print(json.load(open(p, encoding="utf-8"))["plugins"]["spec-loop@spec-loop"][0]["installPath"].replace("\\", "/"))' "$plugins" 2>/dev/null)
     if [ -z "$install_path" ]; then
       install_path=$(python3 -c 'import json,os,re,sys; p=sys.argv[1]; p=p[1].upper()+":"+p[2:] if os.name=="nt" and re.match(r"^/[A-Za-z]/",p) else p; print(json.load(open(p, encoding="utf-8"))["plugins"]["spec-loop@spec-loop"][0]["installPath"].replace("\\", "/"))' "$plugins" 2>/dev/null)
+    fi
+    if [ -z "$install_path" ]; then
+      install_path=$(py -3 -c 'import json,os,re,sys; p=sys.argv[1]; p=p[1].upper()+":"+p[2:] if os.name=="nt" and re.match(r"^/[A-Za-z]/",p) else p; print(json.load(open(p, encoding="utf-8"))["plugins"]["spec-loop@spec-loop"][0]["installPath"].replace("\\", "/"))' "$plugins" 2>/dev/null)
     fi
     if [ -n "$install_path" ] && [ -f "$install_path/scripts/spec-loop" ]; then
       SL="sh $install_path/scripts/spec-loop"
