@@ -247,6 +247,11 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
         )
+        # 仅磁盘审查包变化，review.json 与 gate.json 不变，也应退回 review。
+        self.write_bundle("b2")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+        )
         # 重建 bundle 后 review 回到 pending，stage 应退回 review。
         bundle_b2 = self.write_bundle("b2")
         state.store(self.root).write(
