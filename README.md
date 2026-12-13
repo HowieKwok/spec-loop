@@ -14,16 +14,16 @@
 - 审查包与独立审查结果落盘。
 - 交付门禁：契约、HEAD、范围、测试证据、审查哈希、树审计。
 - Hook 矩阵：`SessionStart`、`SubagentStart`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`SubagentStop`、`Stop`。
+- `trusted-change` 技能正文与四份 reference、`adversarial-reviewer` 审查契约、`/spec-loop:preflight` 命令正文。
 
 尚未完成：
 
-- `trusted-change` 技能正文、`preflight` 与 `task-tree` 命令正文仍是占位。
-- task-tree 的完整并行派发、worker/auditor 语义审计与 ownership 归属仍在开发中。
+- `task-tree` 命令正文仍是占位，完整并行派发、worker/auditor 语义审计与 ownership 归属仍在开发中。
 - 不要在生产项目依赖当前版本。
 
 ## 目标流程
 
-契约 → 红证据 → 范围内实现 → 独立对抗审查 → 证据交付。插件级 Hook 负责范围、证据、审查与 Stop 门禁；模型负责判断，不负责自证。
+契约 → 红证据 → 范围内实现 → 独立对抗审查 → 证据交付。插件级 Hook 负责范围、证据、审查与 Stop 门禁；模型负责判断，不负责自证。具体操作见 `plugin/skills/trusted-change/SKILL.md`；状态只通过 CLI 写入。
 
 ## 复杂长任务边界
 
@@ -107,7 +107,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 250 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁。
+当前 270 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
 
 ## 范围边界
 

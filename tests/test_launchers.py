@@ -16,24 +16,33 @@ SH_HOOK = SCRIPTS / "spec-loop-hook"
 CMD_HOOK = SCRIPTS / "spec-loop-hook.cmd"
 
 
-def run(argv, data, env=None):
+def run(argv, data, env=None, cwd=None):
     return subprocess.run(
         argv,
         input=data,
         capture_output=True,
         timeout=30,
         env=env,
+        cwd=cwd,
     )
+
+
+def isolated_env(workdir):
+    """隔离宿主仓库的活跃任务状态，模拟无 mode 项目。"""
+    env = dict(os.environ)
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    env["PWD"] = str(workdir)
+    return env
 
 
 class PythonEntryTest(unittest.TestCase):
     def test_any_input_is_one_empty_json(self):
         cases = [b"", b"{}", b"not json", b"\xff\xfe", b'{"hook_event_name":"Stop"}']
         with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ)
+            env = isolated_env(d)
             env["SPEC_LOOP_HOME"] = d
             for data in cases:
-                proc = run([sys.executable, str(ENTRY), "hook"], data, env=env)
+                proc = run([sys.executable, str(ENTRY), "hook"], data, env=env, cwd=d)
                 self.assertEqual(proc.returncode, 0, (data, proc.stderr))
                 self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {}, data)
 
@@ -41,7 +50,13 @@ class PythonEntryTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("sh"), "sh not available")
 class ShellLauncherTest(unittest.TestCase):
     def test_hook_launcher_returns_empty_json(self):
-        proc = run(["sh", str(SH_HOOK)], b'{"hook_event_name":"SessionStart"}\n')
+        with tempfile.TemporaryDirectory() as d:
+            proc = run(
+                ["sh", str(SH_HOOK)],
+                b'{"hook_event_name":"SessionStart"}\n',
+                env=isolated_env(d),
+                cwd=d,
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
 
@@ -82,7 +97,13 @@ class CmdLauncherTest(unittest.TestCase):
         self.assertIn(b"\r\n", data, "cmd launcher must use CRLF")
 
     def test_hook_launcher_returns_empty_json(self):
-        proc = run(["cmd.exe", "/c", str(CMD_HOOK)], b'{"hook_event_name":"SessionStart"}\n')
+        with tempfile.TemporaryDirectory() as d:
+            proc = run(
+                ["cmd.exe", "/c", str(CMD_HOOK)],
+                b'{"hook_event_name":"SessionStart"}\n',
+                env=isolated_env(d),
+                cwd=d,
+            )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout.decode("utf-8")), {})
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `trusted-change` 技能正文与四份 reference：契约、审查包、交付与 Hook 协议。
+- `adversarial-reviewer` 只读审查契约：bundle 优先、`REVIEWED_BUNDLE_SHA256` 回显、`VERDICT` 与 `NEED_CONTEXT` 输出。
+- `/spec-loop:preflight` 命令正文：手动触发、只评审方案、不写状态。
+- 技能、代理与命令正文契约测试，锁住 frontmatter、关键段落与 README 无阶段编号。
+
 ## 0.1.0 — 2026-12-12
 
 ### Added

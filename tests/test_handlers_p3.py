@@ -96,6 +96,58 @@ class SessionHandlerTest(unittest.TestCase):
             self.assertTrue(state.read_mode(root)["active"])
             self.assertEqual(state.read_mode(root)["session_id"], "other")
 
+    def test_session_start_clear_without_owner_deactivates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = None
+            state.write_mode(root, mode)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="clear", session="s"),
+                env(root),
+            )
+            self.assertEqual(out, {})
+            self.assertFalse(state.read_mode(root)["active"])
+
+    def test_session_start_expired_without_owner_hints_takeover(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = None
+            mode["expires_at"] = 1.0
+            # 直接写 mode，避免 write_mode 刷新 expires_at。
+            state.store(root).write(state.MODE, mode)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="startup", session="s"),
+                env(root),
+            )
+            self.assertIn("takeover", context_text(out))
+            after = state.read_mode(root)
+            self.assertTrue(after["active"])
+            self.assertIsNone(after.get("session_id"))
+
+    def test_session_start_lock_timeout_does_not_bind_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = None
+            state.write_mode(root, mode)
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SessionStart",
+                    source="startup",
+                    session="s",
+                    _spec_loop_lock_timeout=True,
+                ),
+                env(root),
+            )
+            self.assertIn("spec-loop", context_text(out))
+            self.assertIsNone(state.read_mode(root).get("session_id"))
+
 
 class SubagentStartHandlerTest(unittest.TestCase):
     def test_reviewer_context_has_round_bundle_and_sha(self):

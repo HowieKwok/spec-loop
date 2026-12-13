@@ -1,0 +1,89 @@
+# Hook 协议参考
+
+插件用 Hook 在工具调用前后做范围、证据与门禁检查。Hook 是 best-effort 守卫，不是安全沙箱；真正兜底是 Stop 门禁的指纹与范围审计。
+
+## 激活
+
+- 状态根在项目内，已被仓库忽略规则与代码层双重过滤。
+- shell 快速路径从 `CLAUDE_PROJECT_DIR` 或 `PWD` 向上找 `mode.json`，遇到 `.git` 停止。没有 `mode.json` 时，shell 启动器对所有事件直接返回 `{}`，不启动 Python，不建目录，不写日志。
+- `mode.json` 存在时，即使 `active=false` 或已过期，也会启动 Python；分发器再按 `is_active` 决定放行、提示或返回 `{}`。
+- `is_active` 要求：`active=true`、schema=1、项目根匹配、`updated_at` 有效、`expires_at` 有效（若存在）。
+- owner 会话匹配时不受空闲过期影响；owner 缺失时按 TTL 或 `expires_at` 判断；会话不匹配时返回未激活。
+- SessionStart 的结果按状态机区分：
+
+| 条件 | 结果 |
+|---|---|
+| `source=clear`，owner 缺失或同会话，`active=true`，非锁超时 | 置 `active=false`，返回 `{}` |
+| `source=clear`，属于其他会话 | 返回 `{}`，任务保持活跃 |
+| `is_active=true`，owner 缺失且未过期，非锁超时 | 自动把当前会话绑定为 owner，返回活跃上下文 |
+| `is_active=true`，锁超时（`_spec_loop_lock_timeout`） | 只返回活跃上下文，不绑定 owner、不写状态 |
+| `is_active=true`，owner 匹配 | 返回活跃上下文；owner 匹配不受空闲过期影响 |
+| `mode.active=true` 但 `is_active=false`（会话不匹配，或 owner 缺失且已过期） | 返回接管提示 |
+| `active=false`，或 schema 与 `updated_at` 无效 | 返回 `{}` |
+
+- 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。只有会话不匹配或 owner 缺失且已过期时才提示接管；`arm --takeover` 才真正接管。
+- `SPEC_LOOP_DISABLE=1`：在读状态前直接 `{}`。
+
+## 状态
+
+- 所有状态写入只经过 `spec-loop` CLI 或 Hook；模型不要手写。
+- 写入是临时文件加原子替换；每项目一把锁。
+- `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
+- 错误日志在用户级目录，不写项目内。
+
+## Hook 矩阵
+
+| 事件 | 作用 |
+|---|---|
+| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；`clear` 且 owner 缺失或同会话时失活 |
+| SubagentStart | reviewer 注入轮次、bundle 路径与 sha；worker 认领节点；auditor 注入树路径与树 sha |
+| PreToolUse（编辑） | 契约确认、范围与禁止路径、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝 |
+| PreToolUse（shell） | 拒绝 git 写命令；只读代理只允许只读 shell；状态与禁止路径只允许只读命令 |
+| PostToolUse（编辑） | 记录 edit 证据、ownership 与指纹 |
+| PostToolUse/Failure（shell） | 记录测试证据：pass/fail/unknown、命令、指纹、日志 |
+| SubagentStop | 落盘 `VERDICT`、`NODE_STATUS`、`AUDIT`；缺失最多阻断一次 |
+| Stop | 在状态锁内跑 gate；失败阻断一次，第二次放行并标 `needs_user_decision` |
+
+## 输出形状
+
+- 纯放行：`{}`。
+- 编辑拒绝：`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}`。
+- 上下文注入：`{"hookSpecificOutput":{"hookEventName":"<Event>","additionalContext":"..."}}`。
+- Stop 或 SubagentStop 阻断：`{"decision":"block","reason":"..."}`。
+
+不要混写形状；`deny` 与 `block` 的 reason 控制在 400 字符内。
+
+## 范围与证据
+
+- `allowed_paths` 限制写；读可以超出范围。
+- `forbidden_paths` 优先于 allowed。
+- 测试文件默认冻结；契约允许才可改。
+- 状态目录与 `.git` 不可编辑；shell 写入也拒绝。
+- 指纹覆盖状态目录之外的全部变更；范围检查单独限制 `allowed_paths`。
+- `PostToolUse` 的 Bash 没有可靠退出码；`exit_code` 可为空，`unknown` 不满足门禁。
+- 完整测试日志保留头尾各 512 KiB；evidence 只带摘要与 `output_file`。
+
+## Stop 门禁
+
+顺序通常是：契约确认 → HEAD 未变 → 范围 → 红证据 → 测试文件基线 → 当前指纹下测试通过 → 审查 PASS → 树审计 PASS。
+
+- 任一失败阻断一次；完整结果写 `gate.json`。
+- 第二次 Stop 检测到自己的阻断标记后放行，写 `needs_user_decision`；这不是通过。
+- `contract`、`review`、`tree` 等门禁状态文件 schema 校验失败会阻断一次。`mode.json` 的 schema 无效时，Hook 视为未激活，Stop 直接返回 `{}`，不运行 gate；这是已知 fail-open 边界。顶层分发异常 fail-open；PreToolUse 处理异常按拒绝；Stop 处理异常按阻断一次（`stop_hook_active` 时放行）。
+
+## 审查与子代理
+
+- reviewer 只读，工具仅 Read/Grep/Glob；必须回显 `REVIEWED_BUNDLE_SHA256`。
+- worker 只改节点范围；auditor 只读审计树。
+- 子代理 Hook 是否触发、是否带 `agent_id` 取决于宿主；不成立时串行加主会话落盘。
+- 缺失 verdict 不是 PASS；由 Stop 门禁兜底。
+
+## 已知边界
+
+- PowerShell 工具在当前环境不可用；matcher 保留但不宣称已验证。
+- SessionStart `clear` 与 `compact` 未在真实 payload 完整验证。
+- PostToolUseFailure 通常只有 error，没有完整 stdout/stderr。
+- shell 与 git 守卫可被拼接绕过；不是沙箱。
+- Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
+- static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
+- tree 的完整并行派发、ownership 与语义审计仍未完成。
