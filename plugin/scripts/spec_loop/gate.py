@@ -276,7 +276,90 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
     return checks
 
 
-def run(root, session_id=None):
+def _run_locked(root, session_id=None):
+    mode = state.read_mode(root)
+    if not is_active(
+        mode,
+        session_id or (mode or {}).get("session_id"),
+        project_root=root,
+    ):
+        raise GateError("spec-loop is not active in this project")
+    contract_value = None
+    review = None
+    tree_value = None
+    audit_value = None
+    items = []
+    fp = {}
+    try:
+        contract_value = state.read_contract(root)
+        review = state.read_json(root, state.REVIEW)
+        tree_value = state.read_json(root, state.TREE)
+        audit_value = state.read_json(root, state.AUDIT)
+        items = state.read_evidence(root)
+        fp = fingerprint.code_fingerprint(root)
+        checks = evaluate(
+            root,
+            mode,
+            contract_value,
+            fp,
+            review,
+            items,
+            tree_value,
+            audit_value,
+            session_id=session_id,
+        )
+    except Exception as exc:
+        checks = [_check("gate", "fail", "gate evaluation crashed: %s" % exc)]
+    failed = [item for item in checks if item["status"] == "fail"]
+    reason = ""
+    if failed:
+        reason = "; ".join(
+            "%s: %s" % (item["id"], item["detail"]) for item in failed[:2]
+        )[:400]
+    old = state.read_json(root, state.GATE) or {}
+    passed = _gate_status(checks) == "pass"
+    try:
+        review_bundle_sha = _review_bundle_sha(root)
+    except Exception:
+        review_bundle_sha = None
+    gate = {
+        "schema_version": 1,
+        "task_id": (mode or {}).get("task_id"),
+        "kind": (mode or {}).get("kind"),
+        "result": "pass" if passed else "fail",
+        "checks": checks,
+        "reason": reason,
+        "needs_user_decision": False if passed else bool(old.get("needs_user_decision")),
+        "blocked": None if passed else old.get("blocked"),
+        "diff_sha256": fp.get("diff_sha256"),
+        "git_head": fp.get("git_head"),
+        "contract_hash": (
+            contract_value.get("hash") if isinstance(contract_value, dict) else None
+        ),
+        "review_bundle_sha256": review_bundle_sha,
+        "review_sha256": (
+            hashlib.sha256(state.canonical(review).encode("utf-8")).hexdigest()
+            if isinstance(review, dict)
+            else None
+        ),
+        "tree_sha256": (
+            hashlib.sha256(state.canonical(tree_value).encode("utf-8")).hexdigest()
+            if isinstance(tree_value, dict)
+            else None
+        ),
+        "audit_sha256": (
+            hashlib.sha256(state.canonical(audit_value).encode("utf-8")).hexdigest()
+            if isinstance(audit_value, dict)
+            else None
+        ),
+        "updated_at": time.time(),
+        "revision": int(old.get("revision") or 0) + 1,
+    }
+    state.store(root).write(state.GATE, gate)
+    return gate
+
+
+def run(root, session_id=None, locked=False):
     mode = state.read_mode(root)
     if not mode:
         raise GateError("spec-loop is not active in this project")
@@ -286,77 +369,12 @@ def run(root, session_id=None):
         project_root=root,
     ):
         raise GateError("spec-loop is not active in this project")
+    if locked:
+        return _run_locked(root, session_id)
     with state.store(root).locked("state", timeout=10.0) as got:
         if not got:
             raise GateError("state is busy; retry")
-        mode = state.read_mode(root)
-        if not is_active(
-            mode,
-            session_id or (mode or {}).get("session_id"),
-            project_root=root,
-        ):
-            raise GateError("spec-loop is not active in this project")
-        contract_value = state.read_contract(root)
-        review = state.read_json(root, state.REVIEW)
-        tree_value = state.read_json(root, state.TREE)
-        audit_value = state.read_json(root, state.AUDIT)
-        items = state.read_evidence(root)
-        fp = fingerprint.code_fingerprint(root)
-        try:
-            checks = evaluate(
-                root,
-                mode,
-                contract_value,
-                fp,
-                review,
-                items,
-                tree_value,
-                audit_value,
-                session_id=session_id,
-            )
-        except Exception as exc:
-            checks = [_check("gate", "fail", "gate evaluation crashed: %s" % exc)]
-        failed = [item for item in checks if item["status"] == "fail"]
-        reason = ""
-        if failed:
-            reason = "; ".join(
-                "%s: %s" % (item["id"], item["detail"]) for item in failed[:2]
-            )[:400]
-        old = state.read_json(root, state.GATE) or {}
-        gate = {
-            "schema_version": 1,
-            "task_id": (mode or {}).get("task_id"),
-            "kind": (mode or {}).get("kind"),
-            "result": _gate_status(checks),
-            "checks": checks,
-            "reason": reason,
-            "needs_user_decision": False,
-            "diff_sha256": fp.get("diff_sha256"),
-            "git_head": fp.get("git_head"),
-            "contract_hash": (
-                contract_value.get("hash") if isinstance(contract_value, dict) else None
-            ),
-            "review_bundle_sha256": _review_bundle_sha(root),
-            "review_sha256": (
-                hashlib.sha256(state.canonical(review).encode("utf-8")).hexdigest()
-                if isinstance(review, dict)
-                else None
-            ),
-            "tree_sha256": (
-                hashlib.sha256(state.canonical(tree_value).encode("utf-8")).hexdigest()
-                if isinstance(tree_value, dict)
-                else None
-            ),
-            "audit_sha256": (
-                hashlib.sha256(state.canonical(audit_value).encode("utf-8")).hexdigest()
-                if isinstance(audit_value, dict)
-                else None
-            ),
-            "updated_at": time.time(),
-            "revision": int(old.get("revision") or 0) + 1,
-        }
-        state.store(root).write(state.GATE, gate)
-    return gate
+        return _run_locked(root, session_id)
 
 
 def show(root):

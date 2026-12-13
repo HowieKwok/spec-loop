@@ -1,0 +1,10 @@
+{
+  "name": "p3-probe",
+  "displayName": "Spec Loop P3 Probe",
+  "version": "0.0.1",
+  "description": "Temporary P3 hook probe; not shipped.",
+  "author": {
+    "name": "spec-loop contributors"
+  },
+  "license": "MIT"
+}

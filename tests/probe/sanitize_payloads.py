@@ -60,7 +60,8 @@ def fixture_name(payload):
     tool = payload.get("tool_name", "")
     agent = "agent_" if payload.get("agent_id") else ""
     if event == "SessionStart":
-        return "session_start"
+        source = payload.get("source") or "startup"
+        return "session_start" if source == "startup" else "session_start_" + source
     if event == "SubagentStart":
         return "subagent_start"
     if event == "SubagentStop":

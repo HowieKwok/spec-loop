@@ -471,10 +471,11 @@ def init(root, payload, dry_run=False, session_id=None):
         if _result(result_checks) != "pass":
             raise TreeError("tree init rejected: %s" % "; ".join(findings))
         state.store(root).write(state.TREE, tree)
-        try:
-            (Path(state.state_dir(root)) / state.AUDIT).unlink()
-        except OSError:
-            pass
+        for name in (state.AUDIT, state.AUDIT_BINDING):
+            try:
+                (Path(state.state_dir(root)) / name).unlink()
+            except OSError:
+                pass
     return {
         "dry_run": False,
         "tree": tree,
@@ -551,6 +552,143 @@ def status(root):
     }
 
 
+def node_by_id(tree, node_id):
+    if not isinstance(tree, dict):
+        return None
+    for node in tree.get("nodes") or []:
+        if isinstance(node, dict) and node.get("id") == node_id:
+            return node
+    return None
+
+
+def binding_node(tree, agent_id):
+    if not isinstance(tree, dict):
+        return None
+    for item in tree.get("dispatch_queue") or []:
+        if isinstance(item, dict) and item.get("agent_id") == agent_id:
+            return item.get("node_id")
+    return None
+
+
+def first_pending(tree, agent_id=None):
+    if agent_id:
+        bound = binding_node(tree, agent_id)
+        if bound:
+            return node_by_id(tree, bound)
+    queue = tree.get("dispatch_queue") if isinstance(tree, dict) else []
+    for item in queue or []:
+        if (
+            isinstance(item, dict)
+            and item.get("status") == "pending"
+            and item.get("node_id")
+            and not item.get("agent_id")
+        ):
+            node = node_by_id(tree, item["node_id"])
+            if node and node.get("status") == "pending":
+                return node
+    for node in (tree or {}).get("nodes") or []:
+        if isinstance(node, dict) and node.get("status") == "pending":
+            return node
+    return None
+
+
+def claim(root, agent_id):
+    """SubagentStart 认领节点；调用方需持状态锁。"""
+    value = state.read_json(root, state.TREE)
+    if not value:
+        return None
+    node = first_pending(value, agent_id)
+    if not node:
+        return None
+    node["status"] = "running"
+    node["attempts"] = int(node.get("attempts") or 0) + 1
+    queue = value.get("dispatch_queue")
+    if not isinstance(queue, list):
+        queue = []
+        value["dispatch_queue"] = queue
+    entry = next(
+        (item for item in queue if isinstance(item, dict) and item.get("node_id") == node["id"]),
+        None,
+    )
+    if entry is None:
+        entry = {"node_id": node["id"]}
+        queue.append(entry)
+    entry.update({"agent_id": agent_id, "status": "running", "claimed_at": time.time()})
+    value["updated_at"] = time.time()
+    value["revision"] = int(value.get("revision") or 0) + 1
+    state.store(root).write(state.TREE, value)
+    return node
+
+
+def finish(root, agent_id, status):
+    """SubagentStop 落盘 worker 状态；调用方需持状态锁。"""
+    value = state.read_json(root, state.TREE)
+    if not value:
+        return None
+    node_id = binding_node(value, agent_id)
+    node = node_by_id(value, node_id)
+    if not node:
+        return None
+    node["status"] = status
+    evidence_ids = [
+        item.get("id")
+        for item in state.read_evidence(root)
+        if item.get("node_id") == node_id and item.get("id")
+    ]
+    node["evidence_ids"] = sorted(set(evidence_ids))
+    value["updated_at"] = time.time()
+    value["revision"] = int(value.get("revision") or 0) + 1
+    state.store(root).write(state.TREE, value)
+    return node
+
+
+def merge_audit(root, agent_id, result, message):
+    """合并 tree-auditor 的 AUDIT 结果；调用方需持状态锁。"""
+    value = state.read_json(root, state.TREE)
+    if not value:
+        return None
+    audit = state.read_json(root, state.AUDIT)
+    if not isinstance(audit, dict):
+        audit = {}
+    current = hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
+    binding = state.read_json(root, state.AUDIT_BINDING)
+    expected = current
+    if (
+        isinstance(binding, dict)
+        and binding.get("agent_id") == agent_id
+        and binding.get("tree_sha256")
+    ):
+        expected = binding["tree_sha256"]
+    stale = expected != current
+    if stale:
+        result = "FAIL"
+        message = "%s (tree changed during audit)" % (message or "AUDIT")
+    audit["schema_version"] = 1
+    audit["task_id"] = value.get("task_id")
+    audit["tree_sha256"] = expected
+    audit["semantic"] = {
+        "agent_id": agent_id,
+        "result": result,
+        "message": str(message or "")[:400],
+        "tree_sha256": expected,
+        "stale": stale,
+        "updated_at": time.time(),
+    }
+    if not isinstance(audit.get("checks"), list):
+        audit["checks"] = []
+    if not isinstance(audit.get("findings"), list):
+        audit["findings"] = []
+    if result == "FAIL":
+        audit["result"] = "fail"
+        audit["findings"].append("tree-auditor: %s" % str(message or "AUDIT: FAIL")[:300])
+    elif audit.get("result") != "fail":
+        audit["result"] = "pass"
+    audit["updated_at"] = time.time()
+    audit["revision"] = int(audit.get("revision") or 0) + 1
+    state.store(root).write(state.AUDIT, audit)
+    return audit
+
+
 def close(root, session_id=None):
     mode = _active(root, session_id)
     if mode.get("kind") != "tree":
@@ -571,7 +709,7 @@ def close(root, session_id=None):
         if archive.exists():
             archive = archive.with_name("tree-close-%d" % int(time.time()))
         archive.mkdir(parents=True, exist_ok=True)
-        for name in (state.TREE, state.AUDIT):
+        for name in (state.TREE, state.AUDIT, state.AUDIT_BINDING):
             source = Path(state.state_dir(root)) / name
             if source.exists():
                 shutil.move(str(source), str(archive / name))

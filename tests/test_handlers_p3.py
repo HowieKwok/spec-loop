@@ -1,0 +1,885 @@
+"""P3 Hook 处理器：Session/Subagent/Pre/Post/Stop。"""
+
+import hashlib
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from p3_support import (  # noqa: E402
+    base_payload,
+    context_text,
+    deny_reason,
+    env,
+    frozen,
+    is_block,
+    is_deny,
+    make_active,
+)
+from spec_loop import handlers, review, state, tree as tree_mod  # noqa: E402
+
+
+def tree_payload():
+    return {
+        "nodes": [
+            {
+                "id": "n1",
+                "parent": None,
+                "covers": ["A1", "A2"],
+                "allowed_paths": ["plugin/**"],
+            }
+        ],
+        "edges": [],
+    }
+
+
+class SessionHandlerTest(unittest.TestCase):
+    def test_session_start_binds_and_injects(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = None
+            state.write_mode(root, mode)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="startup", session="s"),
+                env(root),
+            )
+            self.assertIn("spec-loop", context_text(out))
+            self.assertEqual(state.read_mode(root)["session_id"], "s")
+
+    def test_session_start_other_session_hints_without_takeover(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = "other"
+            state.write_mode(root, mode)
+            before = state.read_mode(root)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="startup", session="s"),
+                env(root),
+            )
+            self.assertIn("takeover", context_text(out))
+            self.assertEqual(state.read_mode(root)["session_id"], "other")
+            self.assertEqual(state.read_mode(root)["active"], before["active"])
+
+    def test_session_start_clear_deactivates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="clear", session="s"),
+                env(root),
+            )
+            self.assertEqual(out, {})
+            self.assertFalse(state.read_mode(root)["active"])
+
+    def test_session_start_clear_from_other_session_does_not_deactivate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            mode = state.read_mode(root)
+            mode["session_id"] = "other"
+            state.write_mode(root, mode)
+            out = handlers.handle(
+                base_payload(root, "SessionStart", source="clear", session="s"),
+                env(root),
+            )
+            self.assertEqual(out, {})
+            self.assertTrue(state.read_mode(root)["active"])
+            self.assertEqual(state.read_mode(root)["session_id"], "other")
+
+
+class SubagentStartHandlerTest(unittest.TestCase):
+    def test_reviewer_context_has_round_bundle_and_sha(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            value = state.read_json(root, state.REVIEW)
+            value["status"] = "pending"
+            state.store(root).write(state.REVIEW, value)
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="a1",
+                    agent_type="spec-loop:adversarial-reviewer",
+                ),
+                env(root),
+            )
+            text = context_text(out)
+            self.assertIn("review-bundle.md", text)
+            self.assertIn(value["bundle_sha256"], text)
+            self.assertIn("VERDICT", text)
+
+    def test_worker_claims_node(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            self.assertIn("n1", context_text(out))
+            value = state.read_json(root, state.TREE)
+            self.assertEqual(value["nodes"][0]["status"], "running")
+            self.assertTrue(
+                any(item.get("agent_id") == "w1" for item in value["dispatch_queue"])
+            )
+
+    def test_auditor_context_has_tree_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="u1",
+                    agent_type="spec-loop:tree-auditor",
+                ),
+                env(root),
+            )
+            self.assertIn("tree.json", context_text(out))
+            self.assertIn("sha=", context_text(out))
+            self.assertIn("AUDIT", context_text(out))
+
+
+class PreToolUseHandlerTest(unittest.TestCase):
+    def test_edit_inside_and_outside_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            inside = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+            )
+            self.assertEqual(handlers.handle(inside, env(root)), {})
+            outside = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "other.py")},
+            )
+            out = handlers.handle(outside, env(root))
+            self.assertTrue(is_deny(out))
+            self.assertIn("other.py", deny_reason(out))
+            self.assertIn("plugin/**", deny_reason(out))
+
+    def test_edit_rejects_state_git_and_test_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, test_files=("tests/test_frozen.py",))
+            for rel in (
+                ".claude/state/spec-loop/contract.json",
+                ".git/config",
+                "tests/test_frozen.py",
+            ):
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Write",
+                    tool_input={"file_path": str(root / rel)},
+                )
+                out = handlers.handle(payload, env(root))
+                self.assertTrue(is_deny(out), rel)
+                self.assertTrue(deny_reason(out))
+
+    def test_edit_requires_confirmed_contract(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            contract = state.read_contract(root)
+            contract["confirmed_at"] = None
+            state.write_contract(root, contract)
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+            )
+            out = handlers.handle(payload, env(root))
+            self.assertTrue(is_deny(out))
+            self.assertIn("确认", deny_reason(out))
+
+    def test_edit_rejects_symlink_escape(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            root = pathlib.Path(d)
+            make_active(root)
+            secret = pathlib.Path(outside) / "secret.py"
+            secret.write_text("secret\n", encoding="utf-8")
+            link = root / "plugin" / "link.py"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                link.symlink_to(secret)
+            except OSError:
+                self.skipTest("symlink not available")
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(link)},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_pre_tool_use_fails_closed_on_internal_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+            )
+            with mock.patch.object(
+                handlers.state, "read_contract", side_effect=RuntimeError("boom")
+            ):
+                out = handlers.handle(payload, env(root))
+            self.assertTrue(is_deny(out))
+
+    def test_other_plugin_role_suffix_is_not_treated_as_spec_loop_agent(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+                agent_id="x",
+                agent_type="other:tree-worker",
+            )
+            self.assertFalse(is_deny(handlers.handle(payload, env(root))))
+
+    def test_reviewer_and_auditor_cannot_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            for agent_type in (
+                "spec-loop:adversarial-reviewer",
+                "spec-loop:tree-auditor",
+            ):
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Edit",
+                    tool_input={"file_path": str(root / "plugin" / "a.py")},
+                    agent_id="a1",
+                    agent_type=agent_type,
+                )
+                self.assertTrue(is_deny(handlers.handle(payload, env(root))), agent_type)
+
+    def test_bash_git_write_is_denied_read_and_non_git_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            for command, blocked in (
+                ("git status", False),
+                ("git -C . log -1", False),
+                ("git commit -m x", True),
+                ("cd repo && git commit -m x", True),
+                ("echo hi; git push", True),
+                ("python -V", False),
+                ("echo x > .claude/state/spec-loop/gate.json", True),
+                ("echo x > .git/config", True),
+                ("rm -rf .git", True),
+                ("rm -rf ./.git", True),
+                ("rm -rf .git*", True),
+                ("rm -rf .git;", True),
+                ("rm -rf .claude/state", True),
+                ("mv .claude/state /tmp/x", True),
+                ("find .git -delete", True),
+                ("curl -o .git/config http://x", True),
+                ("echo x > sub/.git/config", True),
+                ("cat .git/config", False),
+                ("echo hi > out.txt", False),
+                ("echo '*.pyc' >> .gitignore", False),
+                ("mkdir .github", False),
+                ("cp .gitattributes /tmp/", False),
+                ("python -c \"open('.claude/state/spec-loop/x','w')\"", True),
+                ("python -c \"from pathlib import Path; Path('.claude/state/spec-loop/x').write_text('x')\"", True),
+                ("git diff --output=.claude/state/spec-loop/gate.json", True),
+                ("dd of=.claude/state/spec-loop/gate.json", True),
+                ("cd .claude/state && echo x > spec-loop/gate.json", True),
+                ("echo \"git commit\"", False),
+                ("grep -rn git docs", False),
+                ("g\\it commit -m x", True),
+            ):
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Bash",
+                    tool_input={"command": command},
+                )
+                out = handlers.handle(payload, env(root))
+                self.assertEqual(is_deny(out), blocked, command)
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="PowerShell",
+                tool_input={"command": "git reset --hard"},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_worker_shell_write_is_denied(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": "echo x > plugin/a.py"},
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_shell_denies_forbidden_absolute_path_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            for command in (
+                "echo x > D:/Code/项目代码/Fluxen/a.txt",
+                "echo x > D:/Code/项目代码/Fluxen/a.txt;",
+            ):
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Bash",
+                    tool_input={"command": command},
+                )
+                self.assertTrue(is_deny(handlers.handle(payload, env(root))), command)
+
+
+class FreezeTest(unittest.TestCase):
+    def test_freeze_sanitizes_edit_and_skips_non_test_bash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root)
+            edit = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Write",
+                tool_input={
+                    "file_path": str(root / "plugin" / "a.py"),
+                    "content": "SECRET",
+                },
+                tool_response={"filePath": "x", "content": "SECRET"},
+            )
+            with mock.patch.object(
+                handlers.fingerprint, "code_fingerprint", lambda _root: dict(fp)
+            ):
+                value = handlers.freeze(edit, env(root))
+            self.assertNotIn("content", value["tool_input"])
+            self.assertNotIn("tool_response", value)
+            self.assertTrue(value["_spec_loop_frozen"]["diff_sha256"])
+            self.assertTrue(value["_spec_loop_task_id"])
+
+            other = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "echo SECRET"},
+                tool_response={"stdout": "SECRET", "stderr": "", "interrupted": False},
+            )
+            with mock.patch.object(
+                handlers.fingerprint, "code_fingerprint", lambda _root: dict(fp)
+            ):
+                value = handlers.freeze(other, env(root))
+            self.assertTrue(value.get("_spec_loop_skip_queue"))
+
+            test = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "pytest"},
+                tool_response={"stdout": "ok", "stderr": "", "interrupted": False},
+            )
+            with mock.patch.object(
+                handlers.fingerprint, "code_fingerprint", lambda _root: dict(fp)
+            ):
+                value = handlers.freeze(test, env(root))
+            self.assertFalse(value.get("_spec_loop_skip_queue"))
+            self.assertEqual(value["tool_input"], {"command": "pytest"})
+            self.assertEqual(value["tool_response"]["stdout"], "ok")
+
+
+class PostToolUseHandlerTest(unittest.TestCase):
+    def test_edit_records_evidence_and_ownership(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root)
+            payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+                **frozen(fp),
+            )
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+            items = state.read_evidence(root)
+            edit = [item for item in items if item.get("kind") == "edit"]
+            self.assertEqual(len(edit), 1)
+            self.assertEqual(edit[0]["command"], "Write")
+            self.assertIn("plugin/a.py", edit[0]["output_summary"])
+            ownership = state.read_json(root, "ownership.json")
+            self.assertIn("plugin/a.py", ownership["main"])
+
+    def test_old_task_payload_is_dropped(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root)
+            payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "a.py")},
+                _spec_loop_task_id="old-task",
+                **frozen(fp),
+            )
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+            self.assertFalse(
+                any(item.get("kind") == "edit" for item in state.read_evidence(root))
+            )
+
+    def test_test_evidence_pass_fail_unknown_and_exact_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root, test_commands=("pytest",), evidence=[])
+            pass_payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "pytest"},
+                tool_response={"stdout": "ok", "stderr": "", "interrupted": False},
+                **frozen(fp),
+            )
+            self.assertEqual(handlers.handle(pass_payload, env(root)), {})
+            items = state.read_evidence(root)
+            self.assertEqual(items[-1]["outcome"], "pass")
+            self.assertIsNone(items[-1]["exit_code"])
+            self.assertIsInstance(items[-1]["output_summary"], str)
+            self.assertIn("ok", items[-1]["output_summary"])
+            self.assertTrue(pathlib.Path(items[-1]["output_file"]).is_file())
+
+            fail_payload = base_payload(
+                root,
+                "PostToolUseFailure",
+                tool_name="Bash",
+                tool_input={"command": "pytest"},
+                error="Exit code 3",
+                is_interrupt=False,
+                **frozen(fp),
+            )
+            handlers.handle(fail_payload, env(root))
+            self.assertEqual(state.read_evidence(root)[-1]["outcome"], "fail")
+            self.assertIn("Exit code 3", state.read_evidence(root)[-1]["output_summary"])
+
+            unknown_payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "pytest"},
+                tool_response={"stdout": "", "stderr": "", "interrupted": True},
+                **frozen(fp),
+            )
+            handlers.handle(unknown_payload, env(root))
+            self.assertEqual(state.read_evidence(root)[-1]["outcome"], "unknown")
+
+            before = len(state.read_evidence(root))
+            other_payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "pytest -q"},
+                tool_response={"stdout": "ok", "stderr": "", "interrupted": False},
+                **frozen(fp),
+            )
+            handlers.handle(other_payload, env(root))
+            self.assertEqual(len(state.read_evidence(root)), before)
+
+    def test_output_excerpt_stays_within_limit(self):
+        from spec_loop import evidence
+
+        text = "X" * 9000
+        excerpt = evidence.output_excerpt(text)
+        self.assertLessEqual(len(excerpt.encode("utf-8")), 8 * 1024)
+        self.assertIn("[truncated]", excerpt)
+
+    def test_large_output_keeps_head_and_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root, test_commands=("pytest",), evidence=[])
+            text = "HEADMARK" + "A" * 600000 + "MIDDLE" + "B" * 600000 + "TAILMARK"
+            payload = base_payload(
+                root,
+                "PostToolUse",
+                tool_name="Bash",
+                tool_input={"command": "pytest"},
+                tool_response={"stdout": text, "stderr": "", "interrupted": False},
+                **frozen(fp),
+            )
+            handlers.handle(payload, env(root))
+            item = state.read_evidence(root)[-1]
+            log = pathlib.Path(item["output_file"]).read_text(encoding="utf-8")
+            self.assertIn("HEADMARK", log)
+            self.assertIn("TAILMARK", log)
+            self.assertNotIn("MIDDLE", log)
+            self.assertIn("[omitted", log)
+            self.assertLess(len(log.encode("utf-8")), 2 * 512 * 1024 + 1024)
+
+
+class SubagentStopHandlerTest(unittest.TestCase):
+    def _pending_review(self, root):
+        value = state.read_json(root, state.REVIEW)
+        value["status"] = "pending"
+        state.store(root).write(state.REVIEW, value)
+        return value
+
+    def test_reviewer_records_verdict(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            pending = self._pending_review(root)
+            text = (
+                "REVIEWED_BUNDLE_SHA256: %s\n"
+                "file:1 | a | b | c | minor\nVERDICT: PASS\n" % pending["bundle_sha256"]
+            )
+            payload = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="a1",
+                agent_type="spec-loop:adversarial-reviewer",
+                last_assistant_message=text,
+            )
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+            self.assertEqual(state.read_json(root, state.REVIEW)["status"], "pass")
+
+    def test_reviewer_missing_verdict_blocks_once_then_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            self._pending_review(root)
+            payload = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="a1",
+                agent_type="spec-loop:adversarial-reviewer",
+                last_assistant_message="no verdict",
+            )
+            out = handlers.handle(payload, env(root))
+            self.assertTrue(is_block(out))
+            second = dict(payload)
+            second["stop_hook_active"] = True
+            self.assertEqual(handlers.handle(second, env(root)), {})
+            self.assertEqual(state.read_json(root, state.REVIEW)["status"], "failed")
+
+    def test_worker_node_status_and_auditor_audit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            start = base_payload(
+                root,
+                "SubagentStart",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+            )
+            handlers.handle(start, env(root))
+            stop = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+                last_assistant_message="NODE_STATUS: done",
+            )
+            self.assertEqual(handlers.handle(stop, env(root)), {})
+            self.assertEqual(state.read_json(root, state.TREE)["nodes"][0]["status"], "done")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            stop = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+                last_assistant_message="NODE_STATUS: done\nstill working",
+            )
+            self.assertTrue(is_block(handlers.handle(stop, env(root))))
+            self.assertEqual(
+                state.read_json(root, state.TREE)["nodes"][0]["status"], "running"
+            )
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            tree_mod.audit(root, session_id="s")
+            start = base_payload(
+                root,
+                "SubagentStart",
+                agent_id="u1",
+                agent_type="spec-loop:tree-auditor",
+            )
+            handlers.handle(start, env(root))
+            payload = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="u1",
+                agent_type="spec-loop:tree-auditor",
+                last_assistant_message="AUDIT: FAIL",
+            )
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+            self.assertEqual(state.read_json(root, state.AUDIT)["result"], "fail")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            start = base_payload(
+                root,
+                "SubagentStart",
+                agent_id="u1",
+                agent_type="spec-loop:tree-auditor",
+            )
+            handlers.handle(start, env(root))
+            tree = state.read_json(root, state.TREE)
+            tree["nodes"][0]["allowed_paths"] = ["plugin/changed/**"]
+            state.store(root).write(state.TREE, tree)
+            payload = base_payload(
+                root,
+                "SubagentStop",
+                agent_id="u1",
+                agent_type="spec-loop:tree-auditor",
+                last_assistant_message="AUDIT: PASS",
+            )
+            handlers.handle(payload, env(root))
+            audit = state.read_json(root, state.AUDIT)
+            self.assertEqual(audit["result"], "fail")
+            self.assertTrue(audit["semantic"]["stale"])
+
+
+class StopHandlerTest(unittest.TestCase):
+    def _run(self, root, fp):
+        with mock.patch.object(
+            handlers.gate.fingerprint, "code_fingerprint", lambda _root: dict(fp)
+        ):
+            return handlers.handle(base_payload(root, "Stop"), env(root))
+
+    def test_stop_passes_when_gate_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root)
+            self.assertEqual(self._run(root, fp), {})
+            self.assertEqual(state.read_json(root, state.GATE)["result"], "pass")
+
+    def test_stop_blocks_once_then_releases(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root, evidence=[])
+            first = self._run(root, fp)
+            self.assertTrue(is_block(first))
+            gate = state.read_json(root, state.GATE)
+            self.assertTrue(gate.get("blocked"))
+            second = self._run(root, fp)
+            self.assertEqual(second, {})
+            gate = state.read_json(root, state.GATE)
+            self.assertTrue(gate.get("needs_user_decision"))
+
+    def test_stop_blocks_again_when_fingerprint_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = make_active(root, evidence=[])
+            self.assertTrue(is_block(self._run(root, fp)))
+            changed = dict(fp)
+            changed["diff_sha256"] = "changed"
+            self.assertTrue(is_block(self._run(root, changed)))
+
+    def test_stop_timeout_blocks_once_then_releases(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, evidence=[])
+            state.store(root).write(
+                state.GATE,
+                {
+                    "schema_version": 1,
+                    "result": "fail",
+                    "reason": "x",
+                    "diff_sha256": "x",
+                    "git_head": "y",
+                    "blocked": None,
+                    "needs_user_decision": False,
+                },
+            )
+            payload = base_payload(root, "Stop", _spec_loop_lock_timeout=True)
+            first = handlers.handle(payload, env(root))
+            self.assertTrue(is_block(first))
+            self.assertTrue(state.read_json(root, state.GATE).get("blocked"))
+            second = dict(payload)
+            second["stop_hook_active"] = True
+            self.assertEqual(handlers.handle(second, env(root)), {})
+            self.assertTrue(state.read_json(root, state.GATE).get("needs_user_decision"))
+
+    def test_stop_timeout_passes_when_gate_snapshot_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            contract = state.read_contract(root)
+            review = state.read_json(root, state.REVIEW)
+            bundle = state.state_dir(root) / "review-bundle.md"
+            state.store(root).write(
+                state.GATE,
+                {
+                    "schema_version": 1,
+                    "result": "pass",
+                    "diff_sha256": "fp",
+                    "git_head": "head1",
+                    "contract_hash": contract["hash"],
+                    "review_bundle_sha256": hashlib.sha256(
+                        bundle.read_bytes()
+                    ).hexdigest(),
+                    "review_sha256": hashlib.sha256(
+                        state.canonical(review).encode("utf-8")
+                    ).hexdigest(),
+                },
+            )
+            payload = base_payload(root, "Stop", _spec_loop_lock_timeout=True)
+            with mock.patch.object(
+                handlers.fingerprint,
+                "code_fingerprint",
+                lambda _root: {"diff_sha256": "fp", "git_head": "head1"},
+            ):
+                self.assertEqual(handlers.handle(payload, env(root)), {})
+
+    def test_stop_timeout_blocks_when_state_changed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            contract = state.read_contract(root)
+            review = state.read_json(root, state.REVIEW)
+            bundle = state.state_dir(root) / "review-bundle.md"
+            state.store(root).write(
+                state.GATE,
+                {
+                    "schema_version": 1,
+                    "result": "pass",
+                    "diff_sha256": "fp",
+                    "git_head": "head1",
+                    "contract_hash": "old-contract",
+                    "review_bundle_sha256": hashlib.sha256(
+                        bundle.read_bytes()
+                    ).hexdigest(),
+                    "review_sha256": hashlib.sha256(
+                        state.canonical(review).encode("utf-8")
+                    ).hexdigest(),
+                },
+            )
+            payload = base_payload(root, "Stop", _spec_loop_lock_timeout=True)
+            with mock.patch.object(
+                handlers.fingerprint,
+                "code_fingerprint",
+                lambda _root: {"diff_sha256": "fp", "git_head": "head1"},
+            ):
+                self.assertTrue(is_block(handlers.handle(payload, env(root))))
+
+    def test_stop_timeout_blocks_stale_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            state.store(root).write(
+                state.GATE,
+                {
+                    "schema_version": 1,
+                    "result": "pass",
+                    "diff_sha256": "old",
+                    "git_head": "old",
+                },
+            )
+            payload = base_payload(root, "Stop", _spec_loop_lock_timeout=True)
+            with mock.patch.object(
+                handlers.fingerprint,
+                "code_fingerprint",
+                lambda _root: {"diff_sha256": "new", "git_head": "new"},
+            ):
+                self.assertTrue(is_block(handlers.handle(payload, env(root))))
+            self.assertEqual(state.read_json(root, state.GATE)["result"], "fail")
+
+
+class ManifestTest(unittest.TestCase):
+    def test_hooks_manifest_matches_runtime(self):
+        from spec_loop import runtime
+
+        hooks = json.loads(
+            (ROOT / "plugin" / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        )["hooks"]
+        self.assertEqual(
+            set(hooks),
+            {
+                "SessionStart",
+                "SubagentStart",
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "SubagentStop",
+                "Stop",
+            },
+        )
+        self.assertNotIn("UserPromptSubmit", hooks)
+        self.assertEqual(
+            sum(len(group["hooks"]) for groups in hooks.values() for group in groups),
+            9,
+        )
+        for event, groups in hooks.items():
+            self.assertIn(event, runtime.TIMEOUTS)
+            for group in groups:
+                for hook in group["hooks"]:
+                    self.assertEqual(hook["timeout"], runtime.TIMEOUTS[event], event)
+                    self.assertEqual(
+                        hook["command"],
+                        'sh "${CLAUDE_PLUGIN_ROOT}/scripts/spec-loop-hook"',
+                    )
+
+    def test_matchers(self):
+        hooks = json.loads(
+            (ROOT / "plugin" / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        )["hooks"]
+        pre = [group.get("matcher") for group in hooks["PreToolUse"]]
+        self.assertIn("Edit|Write|MultiEdit|NotebookEdit", pre)
+        self.assertIn("Bash|PowerShell", pre)
+        sub = [group.get("matcher") for group in hooks["SubagentStart"]]
+        self.assertIn("spec-loop:(adversarial-reviewer|tree-worker|tree-auditor)", sub)
+        sub_stop = [group.get("matcher") for group in hooks["SubagentStop"]]
+        self.assertIn("spec-loop:(adversarial-reviewer|tree-worker|tree-auditor)", sub_stop)
+
+
+if __name__ == "__main__":
+    unittest.main()

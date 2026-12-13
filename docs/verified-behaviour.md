@@ -7,17 +7,18 @@
 | 项 | 值 |
 |---|---|
 | Claude Code | 2.1.332 |
-| 验证日期 | 2026-12-12 |
+| 验证日期 | 2026-12-12（P0）、2026-12-13（P3-0） |
 | OS | Windows 11 Pro |
 | Python | 3.11.9 |
-| 探针 | `tests/probe/`，临时项目在 `%TEMP%\spec-loop-probe-*` |
-| 运行方式 | `claude -p ... --plugin-dir tests/probe/plugin --permission-mode bypassPermissions` |
+| 探针 | `tests/probe/plugin`、`tests/probe/p3_plugin`；临时项目在 `%TEMP%\spec-loop-p3-*` |
+| 运行方式 | `claude -p ... --plugin-dir tests/probe/p3_plugin --permission-mode bypassPermissions` |
 
 ## 已验证
 
 ### 事件与字段
 
-- `SessionStart` 触发；payload 含 `session_id`、`transcript_path`、`cwd`、`hook_event_name`、`source`；`source` 为 `startup`。
+- `SessionStart` 触发；payload 含 `session_id`、`transcript_path`、`cwd`、`hook_event_name`、`source`；`source` 为 `startup` 或 `resume`（`--resume` 实测），resume 还带 `seconds_since_last_response`、`context_tokens`、`prompt_cache_likely_expired`、`estimated_cache_write_usd`。
+- `NotebookEdit` 的 `tool_input` 使用 `notebook_path`、`cell_id`、`new_source`；`PostToolUse.tool_response` 带 `original_file`、`updated_file`、`edit_mode`。
 - `SubagentStart` 触发；payload 含 `agent_id`、`agent_type`、`session_id`、`cwd`、`prompt_id`、`transcript_path`；**不含子代理 prompt**。
 - `SubagentStop` 触发；payload 含 `agent_id`、`agent_type`、`last_assistant_message`、`stop_hook_active`、`agent_transcript_path`、`session_id`。
 - `PreToolUse` 对主会话和子代理的工具调用都触发；子代理工具调用的 payload 额外含 `agent_id`、`agent_type`。
@@ -62,24 +63,32 @@
 - `SubagentStart` 可以注入上下文，审查者/worker 的说明可直接注入；但仍应在 Task prompt 里带路径作为后备。
 - `PostToolUseFailure` 的 `error` 可以用于展示，但不能当结构化退出码；门禁仍按 fail 事件判断。
 - `Stop`/`SubagentStop` 的 block 必须配合 `stop_hook_active`，否则会循环。
+- `SubagentStart`/`SubagentStop` 的 matcher 匹配完整 `agent_type`：`p3-probe:probe-agent` 命中，`probe-agent` 不命中；不带 matcher 也命中。因此正式矩阵使用完整 `spec-loop:...` 名称。
+- Hook 命令形态实测：`python "${CLAUDE_PLUGIN_ROOT}/p3_hook.py"`、`sh "${CLAUDE_PLUGIN_ROOT}/launcher.sh"`、直接执行 `launcher.sh`、`cmd /c launcher.cmd` 四种都执行；启动器在无 mode 项目直接回 `{}` 且不启动 Python，active mode 才启动 Python。
+- 子代理 Hook 进程的 `CLAUDE_CODE_SESSION_ID` 与 payload `session_id` 一致。
+- 生产插件真实 E2E（2026-12-13）：临时仓库 + 已启用插件；`claude -p` 用 Write 写 `allowed.txt`、Bash 跑 `python -V`；`evidence.jsonl` 记录 edit 与 test pass，`ownership.json` 记 `main`，Stop 后 `gate.json` result=pass，`errors.log` 为空。
+- `PostToolUseFailure` 的 payload 只有 `error`，没有 stdout/stderr；因此 failure 证据的完整日志是 payload 里的错误文本（若有 tool_response 再合并），不是命令的完整输出。完整输出日志只在 `PostToolUse` 可用。
+- 会话绑定：`arm` 时若 `CLAUDE_CODE_SESSION_ID` 与后续 Hook 会话不同，非 SessionStart Hook 会 no-op；未绑定会话时应让 `mode.session_id` 为空，由 SessionStart 绑定。
 
 ## 待验证
 
 | 项 | 说明 |
 |---|---|
 | `CLAUDE_PLUGIN_ROOT` 在技能/命令的 Bash 中是否展开 | Hook 命令已验证展开；技能/命令的 Bash 环境未验证。P1 用用户级 launcher 兜底。 |
-| compact/resume 后的 `session_id` | 只测了 startup。 |
+| `SessionStart source=clear/compact` | 只实测了 startup/resume；clear/compact 没有等价的 `-p` 触发方式。 |
 | 交互式 TUI 的 Hook 信任与通知显示 | 只用 `-p` 测过。 |
+| `PowerShell` 工具 | 当前 Claude Code 环境返回 NO-POWERSHELL；matcher 保留但不宣称已验证。 |
 | `PostToolUseFailure` 在非 Bash 工具上的行为 | 只测了 Bash。 |
 | `SubagentStop` 第二次 block 后子代理是否继续产生新消息 | 探针显示会再次触发 block，但最终消息未变；真实实现只阻断一次。 |
 | Microsoft Store 别名实机 | `.cmd` 代码跳过 `WindowsApps`，但未在真 Store 别名环境实测；无 Python 场景已用 `PATH=System32` 验证。 |
 
-## P0 探针方法
+## P0/P3 探针方法
 
-1. `tests/probe/plugin/` 是临时探针插件，只注册写日志的 Hook，不随插件发布。
-2. `tests/probe/plugin/probe_hook.py` 把 payload、`PROBE_MODE` 与实际 `out` 追加到 `PROBE_LOG`。
-3. `tests/probe/sanitize_payloads.py` 把原始日志脱敏成 `tests/fixtures/payloads/*.json`；`sanitize_shapes.py` 生成 `tests/fixtures/shapes/*.json`。
-4. 运行示例：
+1. `tests/probe/plugin/` 是 P0 临时探针插件，只注册写日志的 Hook，不随插件发布。
+2. `tests/probe/p3_plugin/` 是 P3-0 探针插件：四种启动器命令形态、完整/后缀/无 matcher、NotebookEdit/PowerShell matcher；`p3_hook.py` 按 `PROBE_LOG.<form>` 记录 payload。
+3. `tests/probe/plugin/probe_hook.py` 把 payload、`PROBE_MODE` 与实际 `out` 追加到 `PROBE_LOG`。
+4. `tests/probe/sanitize_payloads.py` 把原始日志脱敏成 `tests/fixtures/payloads/*.json`；`sanitize_shapes.py` 生成 `tests/fixtures/shapes/*.json`。
+5. 运行示例：
 
 ```bash
 PROBE_LOG=/tmp/probe.jsonl PROBE_MODE=context claude -p "If you see a codeword, repeat it." \

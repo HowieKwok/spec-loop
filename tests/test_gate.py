@@ -345,6 +345,31 @@ class GateTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(json.loads(out)["result"], "fail")
 
+    def test_fingerprint_error_writes_fail_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root)
+            with mock.patch.object(
+                gate_mod.fingerprint,
+                "code_fingerprint",
+                side_effect=RuntimeError("git failed"),
+            ):
+                result = gate_mod.run(root, session_id="s")
+            self.assertEqual(result["result"], "fail")
+            self.assertTrue((state_dir(root) / "gate.json").exists())
+
+    def test_run_with_locked_true_inside_existing_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = setup_task(root)
+            with mock.patch.object(
+                gate_mod.fingerprint, "code_fingerprint", lambda _root: dict(fp)
+            ):
+                with state.store(root).locked("state", timeout=5.0) as got:
+                    self.assertTrue(got)
+                    result = gate_mod.run(root, session_id="s", locked=True)
+            self.assertEqual(result["result"], "pass")
+
     def test_unarmed_gate_does_not_create_state(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

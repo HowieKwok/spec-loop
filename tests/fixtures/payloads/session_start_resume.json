@@ -1,0 +1,11 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "hook_event_name": "SessionStart",
+  "source": "resume",
+  "seconds_since_last_response": 2,
+  "context_tokens": 16958,
+  "prompt_cache_likely_expired": false,
+  "estimated_cache_write_usd": 0.106
+}

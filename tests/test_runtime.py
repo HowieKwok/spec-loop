@@ -68,7 +68,7 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(json.loads(out), {})
             self.assertFalse(state_dir(root).exists())
 
-    def test_active_mode_still_noop_in_p1(self):
+    def test_active_mode_session_start_injects(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             fake_repo(root)
@@ -90,7 +90,11 @@ class RuntimeTest(unittest.TestCase):
                 {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d},
             )
             self.assertEqual(code, 0)
-            self.assertEqual(json.loads(out), {})
+            result = json.loads(out)
+            self.assertEqual(
+                result["hookSpecificOutput"]["hookEventName"], "SessionStart"
+            )
+            self.assertIn("spec-loop", result["hookSpecificOutput"]["additionalContext"])
 
     def _mode(self, now, **overrides):
         base = {

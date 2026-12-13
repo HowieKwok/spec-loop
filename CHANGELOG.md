@@ -46,7 +46,15 @@
 - `review record` 要求审查文本回显 `REVIEWED_BUNDLE_SHA256`，防止旧审查文本重放到新 bundle。
 - 204 个测试（2 个 POSIX 权限测试 + 1 个 FIFO 测试在 Windows 跳过）。
 
+### P3 Hook 矩阵
+
+- `hooks.json` 注册 SessionStart、SubagentStart/Stop、PreToolUse、PostToolUse/Failure、Stop；命令统一走 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/spec-loop-hook"`。
+- `handlers.py`：SessionStart 绑定/提示/失活；SubagentStart reviewer/worker/auditor 注入；PreToolUse 编辑范围、状态/.git、冻结测试文件、契约确认、只读代理与 git 写命令拒绝；PostToolUse 记录 edit/test 证据、ownership 与头尾 512KiB 日志；SubagentStop 落盘 VERDICT/NODE_STATUS/AUDIT；Stop 在锁内跑 gate，失败阻断一次，第二次放行并标 `needs_user_decision`。
+- runtime：SessionStart 其他会话提示、队列前冻结指纹、锁超时按事件降级。
+- P3-0 探针：四种 Hook 命令形态、完整 agent_type matcher、resume source、NotebookEdit 字段；PowerShell 与 clear/compact 未验证。
+- 生产插件真实 E2E：临时仓库 + 已启用插件，Write/Bash 证据、ownership、Stop gate pass、errors.log 为空。
+- 250 个测试（2 个 POSIX 权限测试 + 1 个 FIFO 测试在 Windows 跳过）。
+
 ### Not yet
 
-- P3 Hook 矩阵与 Stop 门禁。
 - P4 trusted-change、P4b preflight、P5 task-tree 完整流程。

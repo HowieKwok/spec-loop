@@ -52,20 +52,43 @@ def _noop(_payload):
     return {}
 
 
-def process(payload, env, handler=None):
-    """按事件类型走锁/队列；P1 的 handler 默认 no-op，P3 接真实处理器。"""
+def _timed_out(payload, env, handler, event):
+    record_error(env, "LOCK_TIMEOUT %s\n" % event)
+    enriched = dict(payload)
+    enriched["_spec_loop_lock_timeout"] = True
+    out = handler(enriched) or {}
+    return out if isinstance(out, dict) else {}
+
+
+def process(payload, env, handler=None, freeze=None):
+    """按事件类型走锁/队列；P3 通过 handler/freeze 接真实处理器。"""
     root = project_root(payload, env)
     if root is None:
         return {}
-    mode = read_mode(root)
-    if not is_active(mode, payload.get("session_id"), project_root=root):
-        return {}
     event = payload.get("hook_event_name", "")
+    mode = read_mode(root)
+    active = is_active(mode, payload.get("session_id"), project_root=root)
+    if not active:
+        # SessionStart 需要给“另一会话有活跃任务”的提示，不能在这里早退。
+        if event == "SessionStart" and isinstance(mode, dict) and mode.get("active") is True:
+            pass
+        else:
+            return {}
     handler = handler or _noop
     store = Store(state_dir(root))
     queue_dir = str(state_dir(root) / "queue")
 
     if queueable(event):
+        if freeze is not None:
+            try:
+                prepared = freeze(payload)
+            except Exception:
+                record_error(env)
+                return {}
+            if isinstance(prepared, dict):
+                if prepared.get("_spec_loop_skip_queue"):
+                    return {}
+                payload = prepared
         with store.locked("state", timeout=WAITS.get(event, 3.0)) as got:
             if not got:
                 if enqueue(queue_dir, payload):
@@ -82,6 +105,9 @@ def process(payload, env, handler=None):
     if event in ("SubagentStop", "Stop"):
         with store.locked("state", timeout=WAITS.get(event, 10.0)) as got:
             if not got:
+                if event == "Stop":
+                    return _timed_out(payload, env, handler, event)
+                record_error(env, "LOCK_TIMEOUT %s\n" % event)
                 return {}
             drain(queue_dir, handler, budget=DRAINS.get(event, 2.0), on_error=lambda: record_error(env))
             try:
@@ -93,7 +119,7 @@ def process(payload, env, handler=None):
     if event in ("SessionStart", "SubagentStart"):
         with store.locked("state", timeout=WAITS.get(event, 5.0)) as got:
             if not got:
-                return {}
+                return _timed_out(payload, env, handler, event)
             out = handler(payload) or {}
             return out if isinstance(out, dict) else {}
 
@@ -106,7 +132,14 @@ def process(payload, env, handler=None):
 
 
 def handle(payload, env):
-    return process(payload, env, handler=_noop)
+    from . import handlers
+
+    return process(
+        payload,
+        env,
+        handler=lambda item: handlers.handle(item, env),
+        freeze=lambda item: handlers.freeze(item, env),
+    )
 
 
 def main(argv=None, stdin=None, stdout=None, env=None):

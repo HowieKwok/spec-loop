@@ -1,0 +1,754 @@
+"""P3 Hook 事件处理器：范围、证据、子代理与 Stop 门禁。"""
+
+import hashlib
+import math
+import os
+import re
+import time
+from pathlib import Path
+
+from . import common, evidence, fingerprint, gate, paths, review, rules, scope, state, tree
+from .mode import is_active
+
+WRITE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+ROLE_SUFFIXES = (
+    ("adversarial-reviewer", "reviewer"),
+    ("tree-worker", "worker"),
+    ("tree-auditor", "auditor"),
+)
+NODE_RE = re.compile(r"^NODE_STATUS:\s*(done|blocked|failed)\s*$", re.MULTILINE)
+AUDIT_RE = re.compile(r"^AUDIT:\s*(PASS|FAIL)\s*$", re.MULTILINE)
+GIT_DIR_RE = re.compile(
+    r"(?:^|[\s\"'=/(])\.git(?:[\s\"'=;&|()<>*?,\]/]|$)", re.IGNORECASE
+)
+STATE_DIR_RE = re.compile(
+    r"(?:^|[\s\"'=/(])\.claude(?:[\s\"'=;&|()<>*?,\]/]|$)", re.IGNORECASE
+)
+READONLY_FIRST = frozenset(
+    {"cat", "type", "head", "tail", "grep", "rg", "ls", "dir", "stat", "wc", "test", "find"}
+)
+
+
+def _forbidden_in_text(prefix, text):
+    if not prefix:
+        return False
+    pattern = (
+        r"(?:^|[\s\"'=/(])"
+        + re.escape(prefix)
+        + r"(?:[\s\"'=;&|()<>*?,\]/]|$)"
+    )
+    return bool(re.search(pattern, text))
+
+
+def _shell_readonly(command):
+    text = str(command or "")
+    if ">" in text or "--output" in text:
+        return False
+    if rules.classify_command(text) == "read":
+        return True
+    words = re.findall(r"[^\s\"'`;&|()]+", text)
+    first = words[0].lower() if words else ""
+    if first not in READONLY_FIRST:
+        return False
+    if first == "find" and ("-delete" in text or "-exec" in text):
+        return False
+    return True
+
+
+def role_of(agent_type):
+    text = str(agent_type or "").strip().lower()
+    for name, role in ROLE_SUFFIXES:
+        if text == name or text == "spec-loop:" + name:
+            return role
+    return None
+
+
+def _context(event, text):
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": str(text or ""),
+        }
+    }
+
+
+def _deny(reason):
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": str(reason or "")[:400],
+        }
+    }
+
+
+def _block(reason):
+    return {"decision": "block", "reason": str(reason or "")[:400]}
+
+
+def _under_root(child, root):
+    try:
+        common = os.path.commonpath([str(child), str(root)])
+    except ValueError:
+        return False
+    return os.path.normcase(common) == os.path.normcase(str(root))
+
+
+def _same_project(mode, root):
+    try:
+        return Path(mode.get("project_root")).resolve() == Path(root).resolve()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _safe_rel(root, raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    root_path = Path(root).resolve()
+    target = Path(raw.strip())
+    if not target.is_absolute():
+        target = root_path / target
+    try:
+        parent = target.parent.resolve(strict=False)
+        if not _under_root(parent, root_path):
+            return None
+        if target.exists() and target.is_symlink():
+            return None
+        real = target.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    if not _under_root(real, root_path):
+        return None
+    root_text = os.path.normcase(str(root_path))
+    real_text = os.path.normcase(str(real))
+    if real_text == root_text:
+        return "."
+    if not real_text.startswith(root_text + os.sep):
+        return None
+    return real_text[len(root_text) + 1 :].replace(os.sep, "/")
+
+
+def _active_state(payload, env):
+    root = paths.project_root(payload, env)
+    if root is None:
+        return None, None
+    mode = state.read_mode(root)
+    if not is_active(mode, payload.get("session_id"), project_root=root):
+        return root, None
+    return root, mode
+
+
+def _protected_kind(rel):
+    if fingerprint.is_state_path(rel) or scope.is_state_path(rel):
+        return "state"
+    if ".git" in [part.casefold() for part in rel.split("/")]:
+        return "git"
+    return None
+
+
+def _test_file_frozen(contract_value, rel):
+    if contract_value.get("test_files_may_change"):
+        return False
+    target = os.path.normcase(rel.replace("/", os.sep))
+    for item in contract_value.get("test_files") or []:
+        if os.path.normcase(str(item).replace("/", os.sep)) == target:
+            return True
+    return False
+
+
+def _scope_for(payload, root, contract_value):
+    allowed = list(contract_value.get("allowed_paths") or [])
+    forbidden = list(contract_value.get("forbidden_paths") or [])
+    if role_of(payload.get("agent_type")) == "worker" and payload.get("agent_id"):
+        value = state.read_json(root, state.TREE)
+        node = tree.node_by_id(value, tree.binding_node(value, payload.get("agent_id")))
+        if node and isinstance(node.get("allowed_paths"), list) and node["allowed_paths"]:
+            allowed = node["allowed_paths"]
+    return allowed, forbidden
+
+
+def _session_start(payload, env):
+    root = paths.project_root(payload, env)
+    if root is None:
+        return {}
+    mode = state.read_mode(root)
+    if (
+        not isinstance(mode, dict)
+        or type(mode.get("schema_version")) is not int
+        or mode.get("schema_version") != 1
+        or not isinstance(mode.get("project_root"), str)
+    ):
+        return {}
+    updated = mode.get("updated_at")
+    if not isinstance(updated, (int, float)) or isinstance(updated, bool):
+        return {}
+    try:
+        if not math.isfinite(float(updated)):
+            return {}
+    except (OverflowError, ValueError):
+        return {}
+    session = payload.get("session_id")
+    source = payload.get("source")
+    timeout = bool(payload.get("_spec_loop_lock_timeout"))
+    if source == "clear":
+        owner = mode.get("session_id")
+        if owner and owner != session:
+            # 其他会话的 clear 不能替 owner 结束任务。
+            return {}
+        if not timeout and mode.get("active") is True:
+            mode["active"] = False
+            state.write_mode(root, mode)
+        return {}
+    if is_active(mode, session, project_root=root):
+        if not timeout:
+            if not mode.get("session_id"):
+                mode["session_id"] = session
+            state.write_mode(root, mode)
+        kind = mode.get("kind") or "change"
+        return _context(
+            "SessionStart",
+            "spec-loop 活跃（%s）。先确认契约再改 allowed_paths；状态用 spec-loop status --json。"
+            % kind,
+        )
+    if mode.get("active") is True and _same_project(mode, root):
+        return _context(
+            "SessionStart",
+            "有活跃 spec-loop 任务属于另一会话；需接管请运行 spec-loop arm --takeover。",
+        )
+    return {}
+
+
+def _subagent_start(payload, env):
+    role = role_of(payload.get("agent_type"))
+    agent_id = payload.get("agent_id")
+    if not role or not agent_id:
+        return {}
+    root, mode = _active_state(payload, env)
+    if root is None or mode is None:
+        return {}
+    timeout = bool(payload.get("_spec_loop_lock_timeout"))
+    if role == "reviewer":
+        value = state.read_json(root, state.REVIEW)
+        if not value or value.get("status") != "pending":
+            return {}
+        bundle = Path(state.state_dir(root)) / "review-bundle.md"
+        text = "第 %s 轮审查；bundle=%s；sha=%s；末行 VERDICT，缺上下文 NEED_CONTEXT。" % (
+            value.get("round"),
+            bundle,
+            value.get("bundle_sha256") or "",
+        )
+        return _context("SubagentStart", text)
+    if role == "worker":
+        value = state.read_json(root, state.TREE)
+        if not value:
+            return {}
+        node = tree.first_pending(value, agent_id) if timeout else tree.claim(root, agent_id)
+        if not node:
+            return _context("SubagentStart", "spec-loop：无待派发节点。")
+        text = "节点 %s；allowed_paths=%s；末行 NODE_STATUS: done|blocked|failed。" % (
+            node.get("id"),
+            ", ".join(str(item) for item in node.get("allowed_paths", [])),
+        )
+        return _context("SubagentStart", text)
+    if role == "auditor":
+        value = state.read_json(root, state.TREE)
+        if not value:
+            return {}
+        tree_sha = hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
+        if not timeout:
+            state.store(root).write(
+                state.AUDIT_BINDING,
+                {
+                    "agent_id": agent_id,
+                    "tree_sha256": tree_sha,
+                    "created_at": time.time(),
+                },
+            )
+        text = "只读审计 tree.json=%s；sha=%s；末行 AUDIT: PASS|FAIL。" % (
+            Path(state.state_dir(root)) / "tree.json",
+            tree_sha,
+        )
+        return _context("SubagentStart", text)
+    return {}
+
+
+def _pre_edit(payload, env):
+    root, mode = _active_state(payload, env)
+    if root is None or mode is None:
+        return {}
+    if role_of(payload.get("agent_type")) in ("reviewer", "auditor"):
+        return _deny("spec-loop：只读代理不得写文件。")
+    contract_value = state.read_contract(root)
+    if not contract_value:
+        return _deny("spec-loop：契约不存在；先运行 spec-loop contract init/confirm。")
+    if not contract_value.get("confirmed_at"):
+        return _deny("spec-loop：契约未确认；先运行 spec-loop contract confirm --yes。")
+    if contract_value.get("hash") != state.contract_hash(contract_value):
+        return _deny("spec-loop：契约 hash 不符；拒绝编辑。")
+    tool_input = payload.get("tool_input") or {}
+    raw = tool_input.get("file_path") or tool_input.get("notebook_path")
+    rel = _safe_rel(root, raw)
+    if rel is None:
+        return _deny("spec-loop：路径无法解析或越出项目根；拒绝编辑。")
+    protected = _protected_kind(rel)
+    if protected == "state":
+        return _deny("spec-loop：状态文件只能由 CLI 写入：%s" % rel)
+    if protected == "git":
+        return _deny("spec-loop：不得编辑 .git：%s" % rel)
+    if _test_file_frozen(contract_value, rel):
+        return _deny("spec-loop：测试文件已冻结：%s" % rel)
+    allowed, forbidden = _scope_for(payload, root, contract_value)
+    if scope.matches_any(forbidden, rel):
+        return _deny("spec-loop：禁止路径：%s" % rel)
+    if not scope.matches_any(allowed, rel):
+        return _deny(
+            "spec-loop：%s 不在 allowed_paths（%s）"
+            % (rel, ", ".join(str(item) for item in allowed[:3]))
+        )
+    return {}
+
+
+def _pre_shell(payload, env):
+    command = (payload.get("tool_input") or {}).get("command")
+    if rules.classify_command(command) == "write":
+        return _deny("spec-loop：拒绝 git 写命令；提交/推送由用户手动完成。")
+    text = str(command or "").replace("\\", "/").lower()
+    role = role_of(payload.get("agent_type"))
+    if role in ("reviewer", "auditor", "worker") and not _shell_readonly(command):
+        return _deny("spec-loop：只读/节点代理只允许 shell 只读命令。")
+    root = paths.project_root(payload, env)
+    contract_value = state.read_contract(root) if root else None
+    protected = bool(STATE_DIR_RE.search(text) or GIT_DIR_RE.search(text))
+    if isinstance(contract_value, dict):
+        for item in contract_value.get("forbidden_paths") or []:
+            prefix = str(item).replace("\\", "/").lower().rstrip("*").rstrip("/")
+            if _forbidden_in_text(prefix, text):
+                protected = True
+                break
+    if protected and not _shell_readonly(command):
+        return _deny("spec-loop：状态/.git/禁止路径只允许只读 shell 命令。")
+    return {}
+
+
+def _pre_tool_use(payload, env):
+    tool = payload.get("tool_name")
+    if tool in WRITE_TOOLS:
+        return _pre_edit(payload, env)
+    if tool in SHELL_TOOLS:
+        return _pre_shell(payload, env)
+    return {}
+
+
+def _fp(root, payload):
+    frozen = payload.get("_spec_loop_frozen")
+    if isinstance(frozen, dict):
+        return frozen
+    try:
+        value = fingerprint.code_fingerprint(root)
+    except Exception:
+        return {"diff_sha256": None, "git_head": None}
+    return {
+        "diff_sha256": value.get("diff_sha256"),
+        "git_head": value.get("git_head"),
+    }
+
+
+def _node_for_agent(root, agent_id):
+    if not agent_id:
+        return None
+    value = state.read_json(root, state.TREE)
+    return tree.binding_node(value, agent_id)
+
+
+def _record_edit(root, payload):
+    contract_value = state.read_contract(root)
+    if not contract_value or not contract_value.get("confirmed_at"):
+        return
+    tool_input = payload.get("tool_input") or {}
+    raw = tool_input.get("file_path") or tool_input.get("notebook_path")
+    rel = _safe_rel(root, raw)
+    if rel is None:
+        return
+    fp = _fp(root, payload)
+    agent_id = payload.get("agent_id")
+    node_id = _node_for_agent(root, agent_id)
+    item = {
+        "id": evidence.new_id("edit"),
+        "kind": "edit",
+        "test_id": None,
+        "command": payload.get("tool_name"),
+        "outcome": "pass",
+        "exit_code": None,
+        "diff_sha256": fp.get("diff_sha256"),
+        "git_head": fp.get("git_head"),
+        "output_summary": "%s %s" % (payload.get("tool_name"), rel),
+        "output_file": None,
+        "agent_id": agent_id,
+        "node_id": node_id,
+        "timestamp": time.time(),
+    }
+    evidence.record(root, item)
+    key = agent_id or "main"
+    ownership = state.read_json(root, "ownership.json")
+    if not isinstance(ownership, dict):
+        ownership = {}
+    paths_value = ownership.get(key)
+    if not isinstance(paths_value, list):
+        paths_value = []
+    if rel not in paths_value:
+        paths_value.append(rel)
+    ownership[key] = paths_value
+    state.store(root).write("ownership.json", ownership)
+
+
+def _record_test(root, payload, failure):
+    contract_value = state.read_contract(root)
+    if not contract_value or not contract_value.get("confirmed_at"):
+        return
+    command = (payload.get("tool_input") or {}).get("command")
+    if not isinstance(command, str) or command not in (contract_value.get("test_commands") or []):
+        return
+    fp = _fp(root, payload)
+    if failure:
+        outcome = "fail"
+        parts = [str(payload.get("error") or "")]
+        response = payload.get("tool_response")
+        if isinstance(response, dict):
+            parts.append(str(response.get("stdout") or ""))
+            parts.append(str(response.get("stderr") or ""))
+        output = "\n".join(part for part in parts if part)
+    else:
+        response = payload.get("tool_response")
+        if not isinstance(response, dict):
+            response = {}
+        outcome = "unknown" if response.get("interrupted") else "pass"
+        output = str(response.get("stdout") or "") + str(response.get("stderr") or "")
+    evidence_id = evidence.new_id("test")
+    output_file = evidence.write_log(root, evidence_id, output)
+    item = {
+        "id": evidence_id,
+        "kind": "test",
+        "test_id": command,
+        "command": command,
+        "outcome": outcome,
+        "exit_code": None,
+        "diff_sha256": fp.get("diff_sha256"),
+        "git_head": fp.get("git_head"),
+        "output_summary": evidence.output_excerpt(output),
+        "output_file": output_file,
+        "agent_id": payload.get("agent_id"),
+        "node_id": _node_for_agent(root, payload.get("agent_id")),
+        "timestamp": time.time(),
+    }
+    evidence.record(root, item)
+
+
+def _post_tool_use(payload, env, event):
+    root, mode = _active_state(payload, env)
+    if root is None or mode is None:
+        return {}
+    task_id = payload.get("_spec_loop_task_id")
+    if task_id and task_id != mode.get("task_id"):
+        return {}
+    tool = payload.get("tool_name")
+    if tool in WRITE_TOOLS:
+        _record_edit(root, payload)
+    elif tool in SHELL_TOOLS:
+        _record_test(root, payload, failure=event == "PostToolUseFailure")
+    return {}
+
+
+def _last_match(pattern, text):
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    match = pattern.match(lines[-1])
+    return match.group(1) if match else None
+
+
+def _subagent_stop(payload, env):
+    role = role_of(payload.get("agent_type"))
+    agent_id = payload.get("agent_id")
+    if not role or not agent_id:
+        return {}
+    root, mode = _active_state(payload, env)
+    if root is None or mode is None:
+        return {}
+    text = payload.get("last_assistant_message") or ""
+    active = bool(payload.get("stop_hook_active"))
+    if role == "reviewer":
+        value = state.read_json(root, state.REVIEW)
+        if not value or value.get("status") != "pending":
+            return {}
+        try:
+            review.record(
+                root,
+                text,
+                agent_id=agent_id,
+                session_id=payload.get("session_id"),
+                locked=True,
+            )
+            return {}
+        except review.ReviewError as exc:
+            if active:
+                review.mark_failed(root, str(exc))
+                return {}
+            return _block(
+                "审查者未输出有效 VERDICT（%s）；末行必须 VERDICT: PASS|BLOCK 并回显 REVIEWED_BUNDLE_SHA256。"
+                % exc
+            )
+    if role == "worker":
+        value = state.read_json(root, state.TREE)
+        if not value or not tree.binding_node(value, agent_id):
+            return {}
+        status = _last_match(NODE_RE, text)
+        if status:
+            tree.finish(root, agent_id, status)
+            return {}
+        if active:
+            tree.finish(root, agent_id, "failed")
+            return {}
+        return _block("worker 未输出 NODE_STATUS: done|blocked|failed。")
+    if role == "auditor":
+        value = state.read_json(root, state.TREE)
+        if not value:
+            return {}
+        result = _last_match(AUDIT_RE, text)
+        if result:
+            tree.merge_audit(root, agent_id, result, text)
+            return {}
+        if active:
+            tree.merge_audit(root, agent_id, "FAIL", text)
+            return {}
+        return _block("tree-auditor 未输出 AUDIT: PASS|FAIL。")
+    return {}
+
+
+def _sha_json(value):
+    return hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
+
+
+def _bundle_sha(root):
+    path = Path(state.state_dir(root)) / "review-bundle.md"
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _stop_state_same(root, value):
+    contract_value = state.read_contract(root) or {}
+    review_value = state.read_json(root, state.REVIEW)
+    tree_value = state.read_json(root, state.TREE)
+    audit_value = state.read_json(root, state.AUDIT)
+    review_sha = _sha_json(review_value) if isinstance(review_value, dict) else None
+    tree_sha = _sha_json(tree_value) if isinstance(tree_value, dict) else None
+    audit_sha = _sha_json(audit_value) if isinstance(audit_value, dict) else None
+    return (
+        value.get("contract_hash") == contract_value.get("hash")
+        and value.get("review_bundle_sha256") == _bundle_sha(root)
+        and value.get("review_sha256") == review_sha
+        and value.get("tree_sha256") == tree_sha
+        and value.get("audit_sha256") == audit_sha
+    )
+
+
+def _write_gate(root, value):
+    try:
+        state.store(root).write(state.GATE, value)
+        return True
+    except OSError:
+        return False
+
+
+def _stop_timeout(root, session_id, active=False):
+    value = state.read_json(root, state.GATE)
+    if not isinstance(value, dict):
+        value = {}
+    try:
+        fp = fingerprint.code_fingerprint(root)
+    except Exception:
+        fp = {}
+    current_diff = fp.get("diff_sha256")
+    current_head = fp.get("git_head")
+    if value.get("result") == "pass":
+        if (
+            fp
+            and value.get("diff_sha256") == current_diff
+            and value.get("git_head") == current_head
+            and _stop_state_same(root, value)
+        ):
+            return {}
+        value["result"] = "fail"
+        value["reason"] = "gate snapshot stale during lock timeout"
+    if active:
+        # 第二次 Stop：放行并标记需用户裁决，避免超时/写盘失败导致循环。
+        value["needs_user_decision"] = True
+        _write_gate(root, value)
+        return {}
+    blocked = value.get("blocked")
+    same = (
+        isinstance(blocked, dict)
+        and fp
+        and blocked.get("diff_sha256") == current_diff
+        and blocked.get("git_head") == current_head
+    )
+    if same:
+        if value.get("needs_user_decision"):
+            return {}
+        value["needs_user_decision"] = True
+        _write_gate(root, value)
+        return {}
+    value.update(
+        {
+            "schema_version": 1,
+            "result": "fail",
+            "reason": value.get("reason") or "LOCK_TIMEOUT",
+            "needs_user_decision": False,
+            "diff_sha256": current_diff,
+            "git_head": current_head,
+            "blocked": {
+                "at": time.time(),
+                "reason": "LOCK_TIMEOUT",
+                "diff_sha256": current_diff,
+                "git_head": current_head,
+            },
+        }
+    )
+    _write_gate(root, value)
+    return _block("spec-loop gate 锁超时，无法确认；已阻断一次，请重试或运行 spec-loop gate。")
+
+
+def _stop(payload, env):
+    root, mode = _active_state(payload, env)
+    if root is None or mode is None:
+        return {}
+    if payload.get("_spec_loop_lock_timeout"):
+        return _stop_timeout(
+            root,
+            payload.get("session_id"),
+            active=bool(payload.get("stop_hook_active")),
+        )
+    try:
+        value = gate.run(root, session_id=payload.get("session_id"), locked=True)
+    except Exception:
+        common.record_error(env)
+        if payload.get("stop_hook_active"):
+            return {}
+        return _block("spec-loop gate 无法运行；已阻断一次，请检查 errors.log 或运行 spec-loop gate。")
+    if value.get("result") == "pass":
+        return {}
+    previous = value.get("blocked") or {}
+    same = (
+        isinstance(previous, dict)
+        and previous.get("diff_sha256") == value.get("diff_sha256")
+        and previous.get("git_head") == value.get("git_head")
+    )
+    if same and value.get("needs_user_decision"):
+        return {}
+    if same:
+        value["needs_user_decision"] = True
+        if not _write_gate(root, value):
+            common.record_error(env)
+            if payload.get("stop_hook_active"):
+                return {}
+            return _block(value.get("reason") or "spec-loop gate failed")
+        return {}
+    value["blocked"] = {
+        "at": time.time(),
+        "reason": value.get("reason") or "gate failed",
+        "diff_sha256": value.get("diff_sha256"),
+        "git_head": value.get("git_head"),
+    }
+    value["needs_user_decision"] = False
+    if not _write_gate(root, value):
+        common.record_error(env)
+        if payload.get("stop_hook_active"):
+            return {}
+    return _block(value.get("reason") or "spec-loop gate failed")
+
+
+def handle(payload, env=None):
+    env = os.environ if env is None else env
+    event = payload.get("hook_event_name", "")
+    if event == "SessionStart":
+        return _session_start(payload, env)
+    if event == "SubagentStart":
+        return _subagent_start(payload, env)
+    if event == "PreToolUse":
+        try:
+            return _pre_tool_use(payload, env)
+        except Exception:
+            common.record_error(env)
+            return _deny("spec-loop：预检异常，拒绝本次工具调用。")
+    if event in ("PostToolUse", "PostToolUseFailure"):
+        return _post_tool_use(payload, env, event)
+    if event == "SubagentStop":
+        return _subagent_stop(payload, env)
+    if event == "Stop":
+        return _stop(payload, env)
+    return {}
+
+
+def _queue_safe(payload, root, mode):
+    tool = payload.get("tool_name")
+    value = dict(payload)
+    value["_spec_loop_task_id"] = mode.get("task_id")
+    if tool in WRITE_TOOLS:
+        tool_input = payload.get("tool_input") or {}
+        value["tool_input"] = {
+            key: tool_input[key]
+            for key in ("file_path", "notebook_path", "cell_id")
+            if key in tool_input
+        }
+        value.pop("tool_response", None)
+        return value
+    if tool in SHELL_TOOLS:
+        command = (payload.get("tool_input") or {}).get("command")
+        contract_value = state.read_contract(root)
+        if (
+            not contract_value
+            or not contract_value.get("confirmed_at")
+            or command not in (contract_value.get("test_commands") or [])
+        ):
+            value["_spec_loop_skip_queue"] = True
+            return value
+        response = payload.get("tool_response")
+        if isinstance(response, dict):
+            value["tool_response"] = {
+                key: response[key]
+                for key in ("stdout", "stderr", "interrupted")
+                if key in response
+            }
+        value["tool_input"] = {"command": command}
+        return value
+    value["_spec_loop_skip_queue"] = True
+    return value
+
+
+def freeze(payload, env=None):
+    env = os.environ if env is None else env
+    event = payload.get("hook_event_name")
+    if event not in ("PostToolUse", "PostToolUseFailure"):
+        return payload
+    root = paths.project_root(payload, env)
+    if root is None:
+        return payload
+    mode = state.read_mode(root)
+    if not isinstance(mode, dict):
+        value = dict(payload)
+        value["_spec_loop_skip_queue"] = True
+        return value
+    value = _queue_safe(payload, root, mode)
+    if value.get("_spec_loop_skip_queue"):
+        return value
+    try:
+        fp = fingerprint.code_fingerprint(root)
+        value["_spec_loop_frozen"] = {
+            "diff_sha256": fp.get("diff_sha256"),
+            "git_head": fp.get("git_head"),
+        }
+    except Exception:
+        value["_spec_loop_frozen"] = {"diff_sha256": None, "git_head": None}
+        value["_spec_loop_frozen_error"] = True
+    return value

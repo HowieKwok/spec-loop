@@ -115,9 +115,20 @@ class PayloadFixtureTest(unittest.TestCase):
 
     def test_declared_fields_present(self):
         self.assertEqual(load("session_start.json")["source"], "startup")
+        self.assertEqual(load("session_start_resume.json")["source"], "resume")
         self.assertIn("agent_transcript_path", load("subagent_stop.json"))
         self.assertIn("duration_ms", load("post_tool_use_write.json"))
         self.assertIn("tool_use_id", load("pre_tool_use_write.json"))
+
+    def test_notebook_edit_fields(self):
+        pre = load("pre_tool_use_notebookedit.json")
+        post = load("post_tool_use_notebookedit.json")
+        for payload in (pre, post):
+            self.assertEqual(payload["tool_name"], "NotebookEdit")
+            self.assertIn("notebook_path", payload["tool_input"])
+            self.assertIn("cell_id", payload["tool_input"])
+            self.assertIn("new_source", payload["tool_input"])
+        self.assertIn("updated_file", post["tool_response"])
 
 
 if __name__ == "__main__":

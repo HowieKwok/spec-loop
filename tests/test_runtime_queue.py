@@ -165,7 +165,7 @@ class RuntimeQueueTest(unittest.TestCase):
                 )
             self.assertEqual(seen, [3])
 
-    def test_non_queue_event_locked_returns_empty(self):
+    def test_non_queue_event_locked_returns_handler_context(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             state = setup_repo(root)
@@ -180,7 +180,87 @@ class RuntimeQueueTest(unittest.TestCase):
                         handler=lambda p: seen.append(p["n"]),
                     )
             self.assertEqual(out, {})
-            self.assertEqual(seen, [])
+            self.assertEqual(seen, [4])
+
+    def test_freeze_is_applied_before_enqueue(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            state = setup_repo(root)
+            env = {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d}
+            with mock.patch.dict(runtime.WAITS, {"PostToolUse": 0.1}):
+                with Store(state).locked("state", timeout=5.0) as got:
+                    self.assertTrue(got)
+                    out = runtime.process(
+                        {"hook_event_name": "PostToolUse", "n": 1},
+                        env,
+                        handler=lambda p: None,
+                        freeze=lambda p: dict(p, frozen=True),
+                    )
+                    self.assertEqual(out, {})
+            queued = list((state / "queue").glob("*.json"))
+            self.assertEqual(len(queued), 1)
+            payload = json.loads(queued[0].read_text(encoding="utf-8"))
+            self.assertTrue(payload.get("frozen"))
+
+    def test_session_start_other_session_calls_handler(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            state = setup_repo(root)
+            (state / "mode.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "active": True,
+                        "project_root": str(root),
+                        "updated_at": time.time(),
+                        "session_id": "other",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d}
+            seen = []
+            out = runtime.process(
+                {"hook_event_name": "SessionStart", "session_id": "s"},
+                env,
+                handler=lambda p: seen.append(p) or {},
+            )
+            self.assertEqual(out, {})
+            self.assertEqual(len(seen), 1)
+
+    def test_lock_timeout_session_start_reaches_handler_with_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            state = setup_repo(root)
+            env = {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d}
+            seen = []
+            with mock.patch.dict(runtime.WAITS, {"SessionStart": 0.1}):
+                with Store(state).locked("state", timeout=5.0) as got:
+                    self.assertTrue(got)
+                    out = runtime.process(
+                        {"hook_event_name": "SessionStart", "session_id": "s"},
+                        env,
+                        handler=lambda p: seen.append(p) or {"marker": True},
+                    )
+            self.assertEqual(out, {"marker": True})
+            self.assertTrue(seen and seen[0].get("_spec_loop_lock_timeout"))
+
+    def test_lock_timeout_stop_reaches_handler_with_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            state = setup_repo(root)
+            env = {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d}
+            seen = []
+            with mock.patch.dict(runtime.WAITS, {"Stop": 0.1}):
+                with Store(state).locked("state", timeout=5.0) as got:
+                    self.assertTrue(got)
+                    out = runtime.process(
+                        {"hook_event_name": "Stop", "session_id": "s"},
+                        env,
+                        handler=lambda p: seen.append(p) or {"decision": "block", "reason": "x"},
+                    )
+            self.assertEqual(out["decision"], "block")
+            self.assertTrue(seen and seen[0].get("_spec_loop_lock_timeout"))
 
     def test_wait_drain_timeout_invariant(self):
         for event, timeout in runtime.TIMEOUTS.items():

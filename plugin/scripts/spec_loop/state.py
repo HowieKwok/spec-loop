@@ -20,6 +20,7 @@ REVIEW = "review.json"
 GATE = "gate.json"
 TREE = "tree.json"
 AUDIT = "audit.json"
+AUDIT_BINDING = "audit_binding.json"
 REQUIREMENT = "requirement.md"
 REPORT = "report.md"
 
@@ -50,6 +51,7 @@ def write_text(root, name, text):
     """原子写 UTF-8 文本状态文件（0600）。"""
     ensure_state(root)
     target = store(root).path(name)
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
     tmp = target + ".%d.tmp" % os.getpid()
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
@@ -80,6 +82,7 @@ TASK_FILES = (
     GATE,
     TREE,
     AUDIT,
+    AUDIT_BINDING,
     REQUIREMENT,
     REPORT,
     "review-bundle.md",
