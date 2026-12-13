@@ -517,12 +517,14 @@ def audit(root, session_id=None):
         except Exception as exc:
             result_checks = [_check("schema", "fail", "tree checks crashed: %s" % exc)]
             findings = ["schema: tree checks crashed: %s" % exc]
+        tree_sha = hashlib.sha256(
+            state.canonical(tree).encode("utf-8")
+        ).hexdigest()
         audit_value = {
             "schema_version": 1,
             "task_id": mode.get("task_id"),
-            "tree_sha256": hashlib.sha256(
-                state.canonical(tree).encode("utf-8")
-            ).hexdigest(),
+            "tree_sha256": tree_sha,
+            "checks_tree_sha256": tree_sha,
             "checks": result_checks,
             "result": _result(result_checks),
             "findings": findings,
@@ -545,6 +547,7 @@ def status(root):
     tree_hash = None
     if tree:
         tree_hash = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
+    checks_sha = audit.get("checks_tree_sha256") or audit.get("tree_sha256")
     return {
         "active": bool(
             mode
@@ -555,9 +558,7 @@ def status(root):
         "nodes": len(nodes),
         "status": counts,
         "audit_result": audit.get("result"),
-        "audit_stale": bool(
-            tree_hash and audit and audit.get("tree_sha256") != tree_hash
-        ),
+        "audit_stale": bool(tree_hash and audit and checks_sha != tree_hash),
     }
 
 
@@ -695,12 +696,24 @@ def merge_audit(root, agent_id, result, message):
         and binding.get("tree_sha256")
     ):
         expected = binding["tree_sha256"]
+    elif isinstance(audit.get("checks_tree_sha256"), str) and audit.get(
+        "checks_tree_sha256"
+    ):
+        # 无 binding（如锁超时）时以确定性 checks 的树哈希作为审计基线。
+        expected = audit["checks_tree_sha256"]
     stale = expected != current
     if stale:
         result = "FAIL"
         message = "%s (tree changed during audit)" % (message or "AUDIT")
     audit["schema_version"] = 1
     audit["task_id"] = value.get("task_id")
+    # 保留确定性检查对应的树哈希，语义审计只更新 tree_sha256/semantic。
+    if (
+        not audit.get("checks_tree_sha256")
+        and isinstance(audit.get("tree_sha256"), str)
+        and audit["tree_sha256"]
+    ):
+        audit["checks_tree_sha256"] = audit["tree_sha256"]
     audit["tree_sha256"] = expected
     audit["semantic"] = {
         "agent_id": agent_id,
@@ -755,8 +768,25 @@ def close(root, session_id=None):
             if source.exists():
                 shutil.copy2(str(source), str(archive / name))
                 sources[name] = source
-        for source in sources.values():
-            source.unlink()
-        mode["kind"] = "change"
-        state.write_mode(root, mode)
+        deleted = []
+        try:
+            for source in sources.values():
+                source.unlink()
+                deleted.append(source)
+            mode["kind"] = "change"
+            state.write_mode(root, mode)
+        except OSError as exc:
+            # 删除或状态切换失败时从归档副本恢复已删文件，保持原状态可重试。
+            restore_errors = []
+            for source in deleted:
+                try:
+                    shutil.copy2(str(archive / source.name), str(source))
+                except OSError as restore_exc:
+                    restore_errors.append("%s: %s" % (source.name, restore_exc))
+            if restore_errors:
+                raise OSError(
+                    "close failed and restore incomplete (%s); restore from %s"
+                    % ("; ".join(restore_errors), archive)
+                ) from exc
+            raise
     return {"closed": True, "kind": "change", "archived": str(archive)}

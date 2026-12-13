@@ -180,18 +180,20 @@ def _tree_summary(tree, audit):
     if isinstance(audit, dict):
         semantic = audit.get("semantic")
         semantic_result = semantic.get("result") if isinstance(semantic, dict) else None
-        semantic_stale = semantic.get("stale") if isinstance(semantic, dict) else None
+        semantic_sha = semantic.get("tree_sha256") if isinstance(semantic, dict) else None
+        checks_sha = audit.get("checks_tree_sha256") or audit.get("tree_sha256")
         current_sha = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
-        recorded_sha = audit.get("tree_sha256")
+        known = [sha for sha in (checks_sha, semantic_sha) if sha]
+        stale = (not known) or any(sha != current_sha for sha in known)
         lines.append(
-            "\n审计：result=%s tree_sha256=%s current_sha256=%s stale=%s semantic=%s semantic_stale=%s\n"
+            "\n审计：result=%s checks_tree_sha256=%s semantic_tree_sha256=%s current_sha256=%s stale=%s semantic=%s\n"
             % (
                 audit.get("result") or "",
-                recorded_sha or "",
+                checks_sha or "",
+                semantic_sha or "",
                 current_sha,
-                recorded_sha != current_sha,
+                stale,
                 semantic_result or "",
-                semantic_stale if semantic_stale is not None else "",
             )
         )
         findings = audit.get("findings")

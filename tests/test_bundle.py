@@ -225,8 +225,13 @@ class BundleTest(unittest.TestCase):
                 state.AUDIT,
                 {
                     "result": "pass",
-                    "tree_sha256": "stale",
-                    "semantic": {"result": "PASS", "stale": True},
+                    "tree_sha256": "semantic-old",
+                    "checks_tree_sha256": "checks-old",
+                    "semantic": {
+                        "result": "PASS",
+                        "tree_sha256": "semantic-old",
+                        "stale": True,
+                    },
                 },
             )
             p1, p2 = self.fake_git()
@@ -237,9 +242,35 @@ class BundleTest(unittest.TestCase):
             current = hashlib.sha256(
                 state.canonical(tree).encode("utf-8")
             ).hexdigest()
+            self.assertIn("checks_tree_sha256=checks-old", text)
+            self.assertIn("semantic_tree_sha256=semantic-old", text)
             self.assertIn("current_sha256=%s" % current, text)
             self.assertIn(" stale=True semantic=", text)
             self.assertIn("| 2 | e1 |", text)
+
+    def test_tree_summary_marks_stale_without_hashes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            state.store(root).write(
+                state.TREE,
+                {
+                    "schema_version": 1,
+                    "task_id": mode["task_id"],
+                    "nodes": [],
+                    "edges": [],
+                    "dispatch_queue": [],
+                    "batch_baseline": {},
+                },
+            )
+            state.store(root).write(state.AUDIT, {"result": "pass"})
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("stale=True", text)
 
     def test_tree_without_tree_json_has_no_section(self):
         with tempfile.TemporaryDirectory() as d:

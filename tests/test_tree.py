@@ -233,6 +233,77 @@ class TreeTest(unittest.TestCase):
             audit = tree_mod.audit(root, session_id="s")
             self.assertEqual(audit["result"], "pass", audit)
 
+    def test_close_unlink_failure_restores_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            state.store(root).write(state.GATE, {"result": "pass"})
+            state.store(root).write(state.AUDIT, {"result": "pass"})
+            state.store(root).write(state.AUDIT_BINDING, {"agent_id": "a"})
+            tree_bytes = (state_dir(root) / "tree.json").read_bytes()
+            audit_bytes = (state_dir(root) / "audit.json").read_bytes()
+            calls = {"n": 0}
+            original = pathlib.Path.unlink
+
+            def flaky(path_self, *args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("boom")
+                return original(path_self, *args, **kwargs)
+
+            with mock.patch.object(pathlib.Path, "unlink", flaky):
+                with self.assertRaises(OSError):
+                    tree_mod.close(root, session_id="s")
+            self.assertTrue((state_dir(root) / "tree.json").is_file())
+            self.assertTrue((state_dir(root) / "audit.json").is_file())
+            self.assertEqual(
+                (state_dir(root) / "tree.json").read_bytes(), tree_bytes
+            )
+            self.assertEqual(
+                (state_dir(root) / "audit.json").read_bytes(), audit_bytes
+            )
+            self.assertEqual(state.read_mode(root)["kind"], "tree")
+            result = tree_mod.close(root, session_id="s")
+            self.assertTrue(result["closed"])
+
+    def test_edge_cycle_and_missing_node_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            with self.assertRaises(tree_mod.TreeError):
+                tree_mod.init(
+                    root,
+                    payload(
+                        nodes=nodes,
+                        edges=[
+                            {"from": "n1", "to": "n2"},
+                            {"from": "n2", "to": "n1"},
+                        ],
+                    ),
+                    session_id="s",
+                )
+            with self.assertRaises(tree_mod.TreeError):
+                tree_mod.init(
+                    root,
+                    payload(nodes=nodes, edges=[{"from": "n1", "to": "nope"}]),
+                    session_id="s",
+                )
+
+    def test_multi_root_overlap_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [
+                node("n1", covers=("A1",), allowed=["plugin/shared/**"]),
+                node("n2", covers=("A2",), allowed=["plugin/root2/**"]),
+                node("n3", parent="n2", covers=("A2",), allowed=["plugin/n3/**"]),
+                node("n4", parent="n2", covers=("A2",), allowed=["plugin/n3/**"]),
+            ]
+            with self.assertRaises(tree_mod.TreeError):
+                tree_mod.init(root, payload(nodes=nodes), session_id="s")
+
     def test_reclaim_clears_finished_at_and_syncs_empty_agent_entry(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -287,6 +358,27 @@ class TreeTest(unittest.TestCase):
             tree_mod.finish(root, "w1", "done")
             tree = state.read_json(root, state.TREE)
             self.assertEqual(tree["nodes"][0]["evidence_ids"], ["new"])
+
+    def test_merge_audit_keeps_checks_hash_and_marks_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            for index, node in enumerate(tree["nodes"]):
+                node["status"] = "done"
+                node["evidence_ids"] = ["e%d" % (index + 1)]
+                append_evidence(root, id="e%d" % (index + 1))
+            state.store(root).write(state.TREE, tree)
+            audit = tree_mod.audit(root, session_id="s")
+            checks_sha = audit["checks_tree_sha256"]
+            tree = state.read_json(root, state.TREE)
+            tree["nodes"][0]["attempts"] = 2
+            state.store(root).write(state.TREE, tree)
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
+            self.assertEqual(merged["checks_tree_sha256"], checks_sha)
+            self.assertEqual(merged["semantic"]["result"], "FAIL")
+            self.assertTrue(merged["semantic"]["stale"])
 
     def test_audit_hash_and_close(self):
         with tempfile.TemporaryDirectory() as d:

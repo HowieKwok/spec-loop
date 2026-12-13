@@ -256,8 +256,14 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
         expected = hashlib.sha256(
             state.canonical(tree_value).encode("utf-8")
         ).hexdigest()
-        if audit_value.get("tree_sha256") != expected:
-            add("tree", False, "audit tree_sha256 is stale")
+        checks_field = (
+            "checks_tree_sha256"
+            if audit_value.get("checks_tree_sha256")
+            else "tree_sha256"
+        )
+        checks_sha = audit_value.get(checks_field)
+        if checks_sha != expected:
+            add("tree", False, "audit %s is stale" % checks_field)
         else:
             try:
                 tree_checks, findings = tree_mod.checks(

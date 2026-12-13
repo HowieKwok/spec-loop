@@ -332,6 +332,41 @@ class GateTest(unittest.TestCase):
             result = run_gate(root, fp)
             self.assertEqual(checks(result)["tree"]["status"], "fail")  # stale audit
 
+    def test_tree_gate_rejects_stale_checks_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = setup_task(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            for index, node in enumerate(tree["nodes"]):
+                node["status"] = "done"
+                node["evidence_ids"] = ["e%d" % (index + 1)]
+                append_evidence(root, id="e%d" % (index + 1))
+            state.store(root).write(state.TREE, tree)
+            audit = tree_mod.audit(root, session_id="s")
+            self.assertEqual(audit["result"], "pass", audit)
+            audit["checks_tree_sha256"] = "old"
+            state.store(root).write(state.AUDIT, audit)
+            result = run_gate(root, fp)
+            self.assertEqual(checks(result)["tree"]["status"], "fail")
+
+    def test_tree_gate_accepts_legacy_audit_without_checks_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = setup_task(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            for index, node in enumerate(tree["nodes"]):
+                node["status"] = "done"
+                node["evidence_ids"] = ["e%d" % (index + 1)]
+                append_evidence(root, id="e%d" % (index + 1))
+            state.store(root).write(state.TREE, tree)
+            audit = tree_mod.audit(root, session_id="s")
+            audit.pop("checks_tree_sha256", None)
+            state.store(root).write(state.AUDIT, audit)
+            result = run_gate(root, fp)
+            self.assertEqual(checks(result)["tree"]["status"], "pass", result)
+
     def test_reason_lists_first_two_failures(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

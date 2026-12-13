@@ -9,7 +9,7 @@
 3. 只读 `git diff HEAD`，覆盖已暂存与未暂存改动。
 4. 变更文件清单（新增/修改/删除/重命名等可读标签），含未跟踪文件内容，全量不抽样。
 5. 测试证据：命令、结果、摘要。
-6. 树任务：bundle 拼入节点摘要、covers 覆盖与 audit 结果，reviewer 可直接核对节点终态；树摘要不占 diff/未跟踪/上下文预算。
+6. 树任务：bundle 拼入节点摘要、covers 覆盖与 audit 结果，reviewer 可直接核对节点终态；树摘要不占 diff/未跟踪/上下文预算。审计行分别列 `checks_tree_sha256`、`semantic_tree_sha256` 与 `current_sha256`，任一与当前树不符即 `stale=True`。
 7. 可选的上下文附录，只放 reviewer 请求的未变更文件。
 
 不包含：执行者推理、计划、未证实结论、状态文件、`.git` 内容。
