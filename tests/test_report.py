@@ -57,6 +57,29 @@ class ReportTest(unittest.TestCase):
             self.assertIn("实测", text)
             self.assertNotIn("全部验收项已验证", text)
 
+    def test_diff_audit_uses_readable_status(self):
+        cases = [("??", "新增"), (" M", "修改"), ("A ", "新增"), ("R ", "重命名")]
+        for status, label in cases:
+            with self.subTest(status=status):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    old = "old.py" if status == "R " else None
+                    _, _, fp = setup_task(
+                        root,
+                        entries=[
+                            {"status": status, "path": "new.py", "old": old}
+                        ],
+                        files={"new.py": "sha"},
+                    )
+                    run_gate(root, fp)
+                    result = build_report(root, fp)
+                    text = pathlib.Path(result["path"]).read_text(encoding="utf-8")
+                    self.assertIn("| new.py | %s |" % label, text)
+                    if old:
+                        self.assertIn(
+                            "| old.py (rename from) | %s |" % label, text
+                        )
+
     def test_report_requires_gate(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

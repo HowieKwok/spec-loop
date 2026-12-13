@@ -25,6 +25,7 @@
 - 树任务 bundle 拼入节点摘要、covers 与 audit 结果；字段转义不可注入，并标记 audit 是否过期；auditor 对 pending/running 节点判 FAIL。
 - `claim` 重新认领时清除 `finished_at` 与旧证据；`finish` 只绑定本次认领后的证据，且只更新绑定该 agent 或 `agent_id` 为空的队列条目；`close` 先复制全部快照再删除，任一复制失败保持原状态可重试。
 - bundle 变更文件清单使用可读状态标签（新增/修改/删除/重命名等），未知状态保留原码。
+- 状态标签抽为公共 `labels.status_label`；report 的 Diff 审计复用同一标签，与 bundle 一致。
 - `tree close` 删除或状态切换失败时从归档副本恢复，恢复失败会抛错并提示手工恢复；audit 保留 `checks_tree_sha256`，无 binding 时以它为语义审计基线；`status`、gate 与 bundle 统一按 checks/semantic 哈希判断过期。
 
 ### Tests
@@ -41,6 +42,7 @@
 - 补充 `dispatch_queue` 终态与 `tree close` gate 快照的回归断言。
 - 新增树摘要转义/过期/坏字段、证据窗口、close 各复制失败点与 auditor 未完成节点断言的回归用例。
 - 新增 bundle 状态标签与未知状态回退断言。
+- 新增 report Diff 审计状态标签断言。
 - 新增 close 删除回滚与内容一致、依赖环/边缺失/多根重叠、merge_audit checks 保留与 legacy audit 回退断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 

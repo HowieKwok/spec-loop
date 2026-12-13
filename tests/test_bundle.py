@@ -105,8 +105,8 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(review["bundle_sha256"], result["bundle_sha256"])
 
     def test_status_label_unknown_keeps_code(self):
-        self.assertEqual(bundle._status_label(""), "未知")
-        self.assertEqual(bundle._status_label("XY"), "XY")
+        self.assertEqual(bundle.status_label(""), "未知")
+        self.assertEqual(bundle.status_label("XY"), "XY")
 
     def test_status_label_mapping(self):
         cases = {
@@ -127,7 +127,7 @@ class BundleTest(unittest.TestCase):
         }
         for raw, expected in cases.items():
             with self.subTest(status=raw):
-                self.assertEqual(bundle._status_label(raw), expected)
+                self.assertEqual(bundle.status_label(raw), expected)
 
     def test_bundle_rename_label_keeps_old_path(self):
         with tempfile.TemporaryDirectory() as d:

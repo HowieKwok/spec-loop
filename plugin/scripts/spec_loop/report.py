@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from . import fingerprint, scope, state
+from .labels import status_label
 
 
 class ReportError(ValueError):
@@ -226,7 +227,7 @@ def build(root):
                     "| %s | %s | %s | %s |\n"
                     % (
                         _cell(path),
-                        _cell(entry.get("status")),
+                        _cell(status_label(entry.get("status"))),
                         _cell(str((fp.get("files") or {}).get(path, ""))[:12]),
                         _cell(_range_text(path, allowed, forbidden)),
                     )
@@ -236,7 +237,7 @@ def build(root):
                     "| %s (rename from) | %s | - | %s |\n"
                     % (
                         _cell(old),
-                        _cell(entry.get("status")),
+                        _cell(status_label(entry.get("status"))),
                         _cell(_range_text(old, allowed, forbidden)),
                     )
                 )
