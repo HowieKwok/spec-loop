@@ -568,6 +568,152 @@ class PreToolUseHandlerTest(unittest.TestCase):
             )
             self.assertTrue(is_deny(handlers.handle(payload, env(root))))
 
+    def test_worker_ownership_conflict_denied(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree", allowed=("a.py",))
+            tree_mod.init(
+                root,
+                {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "parent": None,
+                            "covers": ["A1", "A2"],
+                            "allowed_paths": ["a.py"],
+                        }
+                    ],
+                    "edges": [],
+                },
+                session_id="s",
+            )
+            state.store(root).write("ownership.json", {"w1": ["a.py"]})
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                agent_id="w2",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+            state.store(root).write("ownership.json", {"w2": ["a.py"]})
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+            state.store(root).write("ownership.json", {"w1": ["a.py"]})
+            payload_main = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            self.assertEqual(handlers.handle(payload_main, env(root)), {})
+            state.store(root).write("ownership.json", {"main": ["a.py"]})
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+            state.store(root).write(
+                "ownership.json", {"w1": ["a.py"], "main": ["a.py"]}
+            )
+            payload_w1 = base_payload(
+                root,
+                "PreToolUse",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            self.assertEqual(handlers.handle(payload_w1, env(root)), {})
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+            payload_no_id = base_payload(
+                root,
+                "PreToolUse",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            state.store(root).write("ownership.json", {"main": ["a.py"]})
+            self.assertTrue(is_deny(handlers.handle(payload_no_id, env(root))))
+            pathlib.Path(state.store(root).path("ownership.json")).write_text(
+                "{bad", encoding="utf-8"
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_ownership_recorded_then_other_worker_denied(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree", allowed=("a.py",))
+            tree_mod.init(
+                root,
+                {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "parent": None,
+                            "covers": ["A1", "A2"],
+                            "allowed_paths": ["a.py"],
+                        }
+                    ],
+                    "edges": [],
+                },
+                session_id="s",
+            )
+            edit = base_payload(
+                root,
+                "PreToolUse",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            self.assertEqual(handlers.handle(edit, env(root)), {})
+            post = base_payload(
+                root,
+                "PostToolUse",
+                agent_id="w1",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            handlers.handle(post, env(root))
+            self.assertIn("a.py", state.read_json(root, "ownership.json")["w1"])
+            other = base_payload(
+                root,
+                "PreToolUse",
+                agent_id="w2",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "a.py")},
+            )
+            self.assertTrue(is_deny(handlers.handle(other, env(root))))
+
+    def test_worker_different_owned_path_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree", allowed=("a.py", "b.py"))
+            tree_mod.init(
+                root,
+                {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "parent": None,
+                            "covers": ["A1", "A2"],
+                            "allowed_paths": ["a.py", "b.py"],
+                        }
+                    ],
+                    "edges": [],
+                },
+                session_id="s",
+            )
+            state.store(root).write("ownership.json", {"w1": ["a.py"]})
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                agent_id="w2",
+                agent_type="spec-loop:tree-worker",
+                tool_name="Edit",
+                tool_input={"file_path": str(root / "b.py")},
+            )
+            self.assertEqual(handlers.handle(payload, env(root)), {})
+
     def test_worker_shell_write_is_denied(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

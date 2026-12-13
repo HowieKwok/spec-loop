@@ -48,7 +48,7 @@ disable-model-invocation: true
 - 按 `dispatch_queue` 顺序并行启动 `spec-loop:tree-worker`；非锁超时时 SubagentStart 会自动认领 pending 节点并注入节点与 `allowed_paths`。CLI 只认领 edges 入边源节点全部 done 的节点；依赖未完成时返回“无待派发节点”。
 - 每批 worker 启动后、下一批派发前，只读 `tree.json` 的 `dispatch_queue`，核对刚派发节点已变为 `status=running` 且 `agent_id`、`claimed_at` 非空；最后一批派发后也要核对。节点仍是 pending 或没有绑定时，说明认领失败，停止后续派发并人工处理。
 - 检查 `~/.claude/spec-loop/errors.log` 在本次派发时间段内是否新增 `LOCK_TIMEOUT`；只看新增记录，不要被历史或其他项目的记录误判。
-- 不要手工改树状态或给 worker 指定越界路径。
+- 不要手工改树状态或给 worker 指定越界路径。同一路径已被其他 worker 或主会话修改时，worker 编辑会被拒绝；停止并升级。
 - worker 只有文件编辑与只读工具，没有 Bash，不运行测试命令；done 节点的证据来自 Hook 自动记录的编辑证据，SubagentStop 会把它绑定到节点。
 - worker 末行必须是：
 

@@ -547,11 +547,39 @@ def _subagent_start(payload, env):
     return {}
 
 
+def _actor_key(payload):
+    agent_id = payload.get("agent_id")
+    if agent_id:
+        return str(agent_id)
+    return "main" if role_of(payload.get("agent_type")) is None else "worker"
+
+
+def _ownership_owners(root, rel):
+    """返回拥有该路径的执行者 key 集合；损坏状态 fail-closed。"""
+    path = Path(state.store(root).path("ownership.json"))
+    if not path.is_file():
+        return set()
+    try:
+        ownership = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"<invalid>"}
+    if not isinstance(ownership, dict):
+        return {"<invalid>"}
+    owners = set()
+    for key, paths in ownership.items():
+        if not isinstance(paths, list):
+            continue
+        if rel in [str(item) for item in paths]:
+            owners.add(str(key))
+    return owners
+
+
 def _pre_edit(payload, env):
     root, mode = _active_state(payload, env)
     if root is None or mode is None:
         return {}
-    if role_of(payload.get("agent_type")) in ("reviewer", "auditor"):
+    role = role_of(payload.get("agent_type"))
+    if role in ("reviewer", "auditor"):
         return _deny("spec-loop：只读代理不得写文件。")
     contract_value = state.read_contract(root)
     if not contract_value:
@@ -580,6 +608,13 @@ def _pre_edit(payload, env):
             "spec-loop：%s 不在 allowed_paths（%s）"
             % (rel, ", ".join(str(item) for item in allowed[:3]))
         )
+    if role == "worker":
+        key = _actor_key(payload)
+        owners = _ownership_owners(root, rel)
+        if owners and key not in owners:
+            return _deny(
+                "spec-loop：路径 %s 已被其他执行者修改；停止并升级。" % rel
+            )
     return {}
 
 
@@ -669,7 +704,7 @@ def _record_edit(root, payload):
         "timestamp": time.time(),
     }
     evidence.record(root, item)
-    key = agent_id or "main"
+    key = _actor_key(payload)
     ownership = state.read_json(root, "ownership.json")
     if not isinstance(ownership, dict):
         ownership = {}
