@@ -95,12 +95,50 @@ class BundleTest(unittest.TestCase):
             self.assertIn("diff --git", text)
             self.assertIn("note.txt", text)
             self.assertIn("pytest", text)
+            self.assertIn("- `a.py` 修改", text)
+            self.assertIn("- `note.txt` 新增", text)
             self.assertNotIn("## 任务树", text)
             review = json.loads((state.state_dir(root) / "review.json").read_text(encoding="utf-8"))
             self.assertEqual(review["status"], "pending")
             self.assertEqual(review["round"], 1)
             self.assertEqual(review["context_round"], 0)
             self.assertEqual(review["bundle_sha256"], result["bundle_sha256"])
+
+    def test_status_label_unknown_keeps_code(self):
+        self.assertEqual(bundle._status_label(""), "未知")
+        self.assertEqual(bundle._status_label("XY"), "XY")
+
+    def test_status_label_mapping(self):
+        cases = {
+            " M": "修改",
+            "??": "新增",
+            "A ": "新增",
+            "D ": "删除",
+            "R ": "重命名",
+            "C ": "复制",
+            "T ": "类型变更",
+            "UU": "冲突",
+            "AA": "冲突",
+            "DD": "冲突",
+            "AU": "冲突",
+            "UA": "冲突",
+            "DU": "冲突",
+            "UD": "冲突",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(status=raw):
+                self.assertEqual(bundle._status_label(raw), expected)
+
+    def test_bundle_rename_label_keeps_old_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup(root)
+            (root / "new.py").write_text("x\n", encoding="utf-8")
+            p1, p2 = self.fake_git(status="R  new.py\0old.py\0")
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("- `new.py` 重命名 <- old.py", text)
 
     def test_tree_bundle_includes_node_summary(self):
         with tempfile.TemporaryDirectory() as d:

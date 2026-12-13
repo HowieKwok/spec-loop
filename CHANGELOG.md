@@ -24,6 +24,7 @@
 - `tree.finish` 同步 `dispatch_queue` 终态与 `finished_at`；`tree close` 归档 `gate.json` 快照，避免 Stop Hook 覆盖后丢失整树门禁证据。
 - 树任务 bundle 拼入节点摘要、covers 与 audit 结果；字段转义不可注入，并标记 audit 是否过期；auditor 对 pending/running 节点判 FAIL。
 - `claim` 重新认领时清除 `finished_at` 与旧证据；`finish` 只绑定本次认领后的证据，且只更新绑定该 agent 或 `agent_id` 为空的队列条目；`close` 先复制全部快照再删除，任一复制失败保持原状态可重试。
+- bundle 变更文件清单使用可读状态标签（新增/修改/删除/重命名等），未知状态保留原码。
 
 ### Tests
 
@@ -38,6 +39,7 @@
 - 新增 task-tree 命令与 tree-worker/tree-auditor 代理正文契约测试。
 - 补充 `dispatch_queue` 终态与 `tree close` gate 快照的回归断言。
 - 新增树摘要转义/过期/坏字段、证据窗口、close 各复制失败点与 auditor 未完成节点断言的回归用例。
+- 新增 bundle 状态标签与未知状态回退断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 
 ## 0.1.0 — 2026-12-12
