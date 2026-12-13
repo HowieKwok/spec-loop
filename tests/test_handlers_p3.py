@@ -135,6 +135,7 @@ class SessionHandlerTest(unittest.TestCase):
             mode = state.read_mode(root)
             mode["session_id"] = None
             state.write_mode(root, mode)
+            before = state.read_mode(root)
             out = handlers.handle(
                 base_payload(
                     root,
@@ -145,8 +146,36 @@ class SessionHandlerTest(unittest.TestCase):
                 ),
                 env(root),
             )
-            self.assertIn("spec-loop", context_text(out))
-            self.assertIsNone(state.read_mode(root).get("session_id"))
+            text = context_text(out)
+            # 锁超时只注入活跃上下文，不能误报为 takeover 提示。
+            self.assertIn("spec-loop 活跃", text)
+            self.assertNotIn("takeover", text)
+            after = state.read_mode(root)
+            self.assertIsNone(after.get("session_id"))
+            self.assertEqual(after["revision"], before["revision"])
+            self.assertEqual(after["updated_at"], before["updated_at"])
+
+    def test_session_start_clear_lock_timeout_keeps_task_active(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            before = state.read_mode(root)
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SessionStart",
+                    source="clear",
+                    session="s",
+                    _spec_loop_lock_timeout=True,
+                ),
+                env(root),
+            )
+            # clear 遇锁超时：不注入上下文、不写状态，任务保持活跃。
+            self.assertEqual(out, {})
+            after = state.read_mode(root)
+            self.assertTrue(after["active"])
+            self.assertEqual(after["revision"], before["revision"])
+            self.assertEqual(after["updated_at"], before["updated_at"])
 
 
 class SubagentStartHandlerTest(unittest.TestCase):
@@ -419,6 +448,283 @@ class PreToolUseHandlerTest(unittest.TestCase):
                     tool_input={"command": command},
                 )
                 self.assertTrue(is_deny(handlers.handle(payload, env(root))), command)
+
+    def test_edit_denies_forbidden_path_even_when_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(
+                root,
+                allowed=("plugin/**",),
+                forbidden=("plugin/secret/**",),
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Write",
+                tool_input={"file_path": str(root / "plugin" / "secret" / "a.py")},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_shell_denies_forbidden_relative_path_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("plugin/secret/**",))
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": "echo x > plugin/secret/a.py"},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, env(root))))
+
+    def test_controlled_cli_heredoc_with_forbidden_literal_is_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            scripts = root / "plugin" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (scripts / "spec_loop_hook.py").write_text("", encoding="utf-8")
+            launcher = (scripts / "spec-loop").as_posix()
+            hook = (scripts / "spec_loop_hook.py").as_posix()
+            body = (
+                '{"forbidden_paths": ["C:/Users/computer/.claude/skills/**", '
+                '"D:/Code/项目代码/Fluxen/**"]}'
+            )
+            commands = (
+                # E2E 实际形态：换行分隔的 SL 赋值 + $SL heredoc。
+                'SL="sh %s"\n$SL contract init --stdin-json <<\'JSON\'\n%s\nJSON'
+                % (launcher, body),
+                # 直接 sh 启动器。
+                "sh %s contract init --stdin-json <<'JSON'\n%s\nJSON"
+                % (launcher, body),
+                # Python 入口的 cli 子命令。
+                "python %s cli contract init --stdin-json <<'JSON'\n%s\nJSON"
+                % (hook, body),
+                # PATH 上的 spec-loop。
+                "spec-loop contract init --stdin-json <<'JSON'\n%s\nJSON" % body,
+            )
+            for command in commands:
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Bash",
+                    tool_input={"command": command},
+                )
+                self.assertEqual(handlers.handle(payload, env(root)), {}, command)
+
+            # 安装缓存里的启动器同样受信。
+            cache_root = (
+                root
+                / "home"
+                / ".claude"
+                / "plugins"
+                / "cache"
+                / "spec-loop"
+                / "spec-loop"
+                / "0.1.0"
+                / "scripts"
+            )
+            cache_root.mkdir(parents=True)
+            cache_launcher = cache_root / "spec-loop"
+            cache_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            cache_env = env(root)
+            cache_env["HOME"] = str(root / "home")
+            command = (
+                "sh %s contract init --stdin-json <<'JSON'\n%s\nJSON"
+                % (cache_launcher.as_posix(), body)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": command},
+            )
+            self.assertEqual(handlers.handle(payload, cache_env), {})
+
+            # installed_plugins.json 的 installPath 同样受信。
+            manifest_home = root / "home2"
+            install = manifest_home / "custom plugin"
+            scripts = install / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\n", encoding="utf-8")
+            plugins = manifest_home / ".claude" / "plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "installed_plugins.json").write_text(
+                json.dumps(
+                    {
+                        "plugins": {
+                            "spec-loop@spec-loop": [
+                                {"installPath": str(install)}
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest_env = env(root)
+            manifest_env["HOME"] = str(manifest_home)
+            command = (
+                'sh "%s" contract init --stdin-json <<\'JSON\'\n%s\nJSON'
+                % ((scripts / "spec-loop").as_posix(), body)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": command},
+            )
+            self.assertEqual(handlers.handle(payload, manifest_env), {})
+
+            # CLAUDE_CONFIG_DIR 下的缓存同样受信。
+            config_root = root / "config"
+            config_scripts = (
+                config_root
+                / "plugins"
+                / "cache"
+                / "spec-loop"
+                / "spec-loop"
+                / "0.2.0"
+                / "scripts"
+            )
+            config_scripts.mkdir(parents=True)
+            (config_scripts / "spec-loop").write_text(
+                "#!/bin/sh\n", encoding="utf-8"
+            )
+            config_env = env(root)
+            config_env["CLAUDE_CONFIG_DIR"] = str(config_root)
+            command = (
+                "sh %s contract init --stdin-json <<'JSON'\n%s\nJSON"
+                % ((config_scripts / "spec-loop").as_posix(), body)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": command},
+            )
+            self.assertEqual(handlers.handle(payload, config_env), {})
+
+    def test_controlled_cli_parser_rejects_ambiguous_heredocs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root)
+            scripts = root / "plugin" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\n", encoding="utf-8")
+            launcher = (scripts / "spec-loop").as_posix()
+            commands = (
+                # 未加引号：正文可能执行 $()。
+                "sh %s contract init --stdin-json <<JSON\n%s\nJSON"
+                % (launcher, "$(echo x)"),
+                # 双引号：正文可能执行反引号。
+                'sh %s contract init --stdin-json <<"JSON"\n%s\nJSON'
+                % (launcher, "`echo x`"),
+                # 多个 heredoc 标记。
+                "sh %s status <<A <<B\nx\nA\nB" % launcher,
+                # 未闭合终止符。
+                "sh %s status <<'JSON'\n{}" % launcher,
+                # 注释里的伪标记。
+                "sh %s status # <<EOF\nx\nEOF" % launcher,
+                # 引号内的伪标记。
+                'sh %s status "x <<EOF"\nx\nEOF' % launcher,
+                # 转义的标记。
+                "sh %s status \\<<EOF\nx\nEOF" % launcher,
+                # 运算符不在行尾。
+                "sh %s status <<'JSON' && echo x\n{}\nJSON" % launcher,
+                # Unicode 空白在 shell 中不是分隔符，不能当行尾空白。
+                "sh %s status <<'JSON'\u00a0\n{}\nJSON" % launcher,
+                "sh %s status <<'JSON'\u3000\n{}\nJSON" % launcher,
+                "sh %s status <<'JSON'\f\n{}\nJSON" % launcher,
+                # CR 不是 shell 行尾空白。
+                "sh %s status <<'JSON'\r\n{}\nJSON" % launcher,
+                # 终止符带 NBSP 时 shell 不会在此结束；不得当正文剥离。
+                "sh %s status <<'JSON'\n{}\nJSON\u00a0\necho x" % launcher,
+                # 赋值行尾的 NBSP 会改变实际执行的命令词。
+                'SL="sh %s"\u00a0\n$SL contract init --stdin-json <<\'JSON\'\n{}\nJSON'
+                % launcher,
+            )
+            for command in commands:
+                self.assertFalse(
+                    handlers._controlled_cli(command, root, env(root)), command
+                )
+            # 单引号 + 制表符终止符是允许的严格形态。
+            self.assertTrue(
+                handlers._controlled_cli(
+                    "sh %s contract init --stdin-json <<-'JSON'\n{}\n\tJSON"
+                    % launcher,
+                    root,
+                    env(root),
+                )
+            )
+
+    def test_controlled_cli_exemption_does_not_leak(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            launcher = (root / "plugin" / "scripts" / "spec-loop").as_posix()
+            forbidden_write = "echo x > D:/Code/项目代码/Fluxen/a.txt"
+            head = (
+                'SL="sh %s"\n'
+                "$SL contract init --stdin-json <<'JSON'\n"
+                '{"forbidden_paths": ["D:/Code/项目代码/Fluxen/**"]}\n'
+                "JSON" % launcher
+            )
+            header = "$SL contract init --stdin-json <<'JSON' "
+            commands = (
+                # heredoc 结束后追加命令。
+                head + "\n" + forbidden_write,
+                # 运算符直接拼在 CLI 命令行（heredoc 头）上。
+                'SL="sh %s"\n%s%s\n{"forbidden_paths": []}\nJSON'
+                % (launcher, header, "&& " + forbidden_write),
+                'SL="sh %s"\n%s%s\n{"forbidden_paths": []}\nJSON'
+                % (launcher, header, "| tee D:/Code/项目代码/Fluxen/a.txt"),
+                'SL="sh %s"\n%s%s\n{"forbidden_paths": []}\nJSON'
+                % (launcher, header, "> D:/Code/项目代码/Fluxen/a.txt"),
+                'SL="sh %s"\n%s%s\n{"forbidden_paths": []}\nJSON'
+                % (launcher, header, "; " + forbidden_write),
+                # 注释里的伪 heredoc 不得吞掉后续命令。
+                "sh %s status # <<EOF\n%s\nEOF" % (launcher, forbidden_write),
+                # 引号内的伪 heredoc 同样不得吞掉后续命令。
+                'sh %s status "x <<EOF"\n%s\nEOF' % (launcher, forbidden_write),
+                # 未加引号 heredoc 的正文会执行 $()，不得豁免。
+                "sh %s contract init --stdin-json <<JSON\n$(%s)\nJSON"
+                % (launcher, forbidden_write),
+                # 双引号 heredoc 的正文会执行反引号，不得豁免。
+                'sh %s contract init --stdin-json <<"JSON"\n`%s`\nJSON'
+                % (launcher, forbidden_write),
+                # 伪造的 scripts/spec-loop 路径不受信。
+                "sh %s status %s" % (root / "evil" / "scripts" / "spec-loop", forbidden_write),
+                # 分号拼接的非受控命令。
+                "spec-loop contract init --stdin-json; " + forbidden_write,
+                # 仅含 CLI 字面量的普通命令。
+                'echo "spec-loop contract init" > D:/Code/项目代码/Fluxen/a.txt',
+                # 通过 sh -c 间接执行。
+                "sh -c '" + forbidden_write + "'",
+            )
+            for command in commands:
+                payload = base_payload(
+                    root,
+                    "PreToolUse",
+                    tool_name="Bash",
+                    tool_input={"command": command},
+                )
+                self.assertTrue(is_deny(handlers.handle(payload, env(root))), command)
+
+            # 其他子代理不得借用主会话的 CLI 豁免。
+            subagent = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={
+                    "command": "sh %s contract init --stdin-json <<'JSON'\n"
+                    '{"forbidden_paths": ["D:/Code/项目代码/Fluxen/**"]}\nJSON'
+                    % launcher
+                },
+                agent_id="a1",
+                agent_type="custom-agent",
+            )
+            self.assertTrue(is_deny(handlers.handle(subagent, env(root))))
 
 
 class FreezeTest(unittest.TestCase):

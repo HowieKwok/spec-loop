@@ -1,7 +1,12 @@
 """P4 技能、代理与命令正文契约测试：先红后绿。"""
 
+import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -84,6 +89,151 @@ class SkillTest(unittest.TestCase):
         for needle in ("低风险", "review_required=false", "一行验证证据"):
             self.assertIn(needle, body)
 
+    def assert_line(self, text, line):
+        """整行锚定，避免 assertIn 被子串或换行变体蒙混。"""
+        self.assertRegex(text, r"(?m)^%s$" % re.escape(line))
+
+    def test_cli_fallback_probes_install_cache(self):
+        _, body = frontmatter(SKILL)
+        for needle in (
+            "plugins/cache/spec-loop/spec-loop",
+            "sort -V",
+            "installed_plugins.json",
+            "installPath",
+            "CLAUDE_PLUGIN_ROOT",
+        ):
+            self.assertIn(needle, body)
+
+    def skill_script(self):
+        _, body = frontmatter(SKILL)
+        match = re.search(r"```sh\n(.*?)```", body, re.S)
+        self.assertIsNotNone(match, "SKILL.md 缺少 CLI 入口 sh 代码块")
+        # 追加实际执行，验证选中的启动器可运行，而不只打印字符串。
+        return match.group(1) + "\nprintf '%s\\n' \"$SL\"\n$SL probe\n"
+
+    def skill_env(self, home):
+        """隔离 PATH 与 HOME，确保命中缓存/清单分支而不是本机 CLI。"""
+        bin_dir = home / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        for name in ("ls", "sort", "tail"):
+            found = shutil.which(name)
+            if not found:
+                self.skipTest("缺少 coreutils: %s" % name)
+            shutil.copy(found, bin_dir / pathlib.Path(found).name)
+        python = shutil.which("python") or shutil.which("python3")
+        if not python:
+            self.skipTest("缺少 python")
+        wrapper = bin_dir / "python"
+        wrapper.write_text(
+            '#!/bin/sh\nexec "%s" "$@"\n' % python.replace("\\", "/"),
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = dict(os.environ)
+        env.pop("CLAUDE_PLUGIN_ROOT", None)
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env["HOME"] = home.as_posix()
+        env["PATH"] = bin_dir.as_posix()
+        return env
+
+    def run_skill(self, env):
+        return subprocess.run(
+            ["sh", "-c", self.skill_script()],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_selects_latest_cache_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            for version in ("0.0.9", "0.1.0"):
+                target = (
+                    home
+                    / ".claude"
+                    / "plugins"
+                    / "cache"
+                    / "spec-loop"
+                    / "spec-loop"
+                    / version
+                    / "scripts"
+                )
+                target.mkdir(parents=True)
+                (target / "spec-loop").write_text(
+                    "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+                )
+            proc = self.run_skill(self.skill_env(home))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("0.1.0/scripts/spec-loop", proc.stdout)
+            self.assertIn("LAUNCHED", proc.stdout)
+            self.assertTrue(proc.stdout.startswith("sh "), proc.stdout)
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_uses_installed_plugins_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            install = home / "PluginCache" / "spec-loop"
+            scripts = install / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text(
+                "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+            )
+            plugins = home / ".claude" / "plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "installed_plugins.json").write_text(
+                json.dumps(
+                    {
+                        "version": 2,
+                        "plugins": {
+                            "spec-loop@spec-loop": [
+                                {"installPath": str(install), "version": "0.1.0"}
+                            ]
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc = self.run_skill(self.skill_env(home))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("PluginCache/spec-loop/scripts/spec-loop", proc.stdout)
+            self.assertIn("LAUNCHED", proc.stdout)
+            self.assertTrue(proc.stdout.startswith("sh "), proc.stdout)
+
+            # 清单存在但缺键时按不可达处理，不静默猜测路径。
+            (plugins / "installed_plugins.json").write_text(
+                '{"plugins": {}}', encoding="utf-8"
+            )
+            proc = self.run_skill(self.skill_env(home))
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("不可达", proc.stderr)
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_uses_config_dir_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            config = home / "config"
+            target = (
+                config
+                / "plugins"
+                / "cache"
+                / "spec-loop"
+                / "spec-loop"
+                / "0.3.0"
+                / "scripts"
+            )
+            target.mkdir(parents=True)
+            (target / "spec-loop").write_text(
+                "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+            )
+            environment = self.skill_env(home)
+            environment["CLAUDE_CONFIG_DIR"] = config.as_posix()
+            proc = self.run_skill(environment)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("0.3.0/scripts/spec-loop", proc.stdout)
+            self.assertIn("LAUNCHED", proc.stdout)
+
     def test_reference_key_content(self):
         review = read(REF_DIR / "review-bundle.md")
         need = review.find("NEED_CONTEXT: path1, path2")
@@ -93,7 +243,12 @@ class SkillTest(unittest.TestCase):
         self.assertLess(hash_pos, review.find("VERDICT: BLOCK", hash_pos))
         self.assertIn("allowed_paths", read(REF_DIR / "contract.md"))
         self.assertIn("验收对照表", read(REF_DIR / "delivery.md"))
-        self.assertIn("Stop 门禁", read(REF_DIR / "hook-protocol.md"))
+        self.assert_line(
+            read(REF_DIR / "hook-protocol.md"),
+            "插件用 Hook 在工具调用前后做范围、证据与门禁检查。"
+            "Hook 是 best-effort 守卫，不是安全沙箱；"
+            "真正兜底是 Stop 门禁的指纹与范围审计。",
+        )
 
     def test_need_context_order(self):
         _, body = frontmatter(SKILL)
@@ -116,9 +271,46 @@ class SkillTest(unittest.TestCase):
         self.assertIn("会话不匹配", hook)
         self.assertIn("owner 缺失且已过期", hook)
         self.assertIn("source=clear", hook)
-        self.assertRegex(hook, r"(?m)^\| `is_active=true`，owner 缺失且未过期，非锁超时 \|")
-        self.assertIn("只返回活跃上下文，不绑定 owner、不写状态", hook)
-        self.assertIn("`mode.json` 的 schema 无效时，Hook 视为未激活，Stop 直接返回 `{}`", hook)
+        # 状态机关键行整行锚定，防止措辞漂移或子串误命中。
+        self.assert_line(
+            hook,
+            "| `source=clear`，owner 缺失或同会话，`active=true`，非锁超时 | 置 `active=false`，返回 `{}` |",
+        )
+        self.assert_line(
+            hook,
+            "| `source=clear`，锁超时 | 返回 `{}`，不改状态；任务保持活跃 |",
+        )
+        self.assert_line(
+            hook,
+            "| `is_active=true`，owner 缺失且未过期，非锁超时 | 自动把当前会话绑定为 owner，返回活跃上下文 |",
+        )
+        self.assert_line(
+            hook,
+            "| `is_active=true`，锁超时（`_spec_loop_lock_timeout`），非 clear | "
+            "只返回活跃上下文，不绑定 owner、不写状态 |",
+        )
+        # Hook 矩阵与 Stop 门禁句整行锚定。
+        self.assert_line(
+            hook,
+            "| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；"
+            "`clear` 在非锁超时且 owner 缺失或同会话时失活；"
+            "`clear` 锁超时返回 `{}`、不改状态 |",
+        )
+        self.assert_line(
+            hook,
+            "| Stop | 在状态锁内跑 gate；失败阻断一次，第二次放行并标 `needs_user_decision` |",
+        )
+        self.assert_line(
+            hook,
+            "- 第二次 Stop 检测到自己的阻断标记后放行，写 `needs_user_decision`；这不是通过。",
+        )
+        self.assert_line(
+            hook,
+            "- `contract`、`review`、`tree` 等门禁状态文件 schema 校验失败会阻断一次。"
+            "`mode.json` 的 schema 无效时，Hook 视为未激活，Stop 直接返回 `{}`，不运行 gate；"
+            "这是已知 fail-open 边界。顶层分发异常 fail-open；PreToolUse 处理异常按拒绝；"
+            "Stop 处理异常按阻断一次（`stop_hook_active` 时放行）。",
+        )
 
     def test_line_budgets(self):
         self.assertLessEqual(len(read(SKILL).splitlines()), 120)

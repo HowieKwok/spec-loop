@@ -40,7 +40,12 @@ claude plugin install spec-loop@spec-loop
 claude plugin list
 ```
 
-安装后重载或新开会话。插件安装只复制 `plugin/` 目录；`tests/`、`docs/`、`.git` 留在仓库根。
+安装后必须 `uninstall` 再 `install`，仅重复 `install` 不会刷新本地缓存；随后重载或新开会话。插件安装只复制 `plugin/` 目录；`tests/`、`docs/`、`.git` 留在仓库根。
+
+```bash
+claude plugin uninstall spec-loop@spec-loop
+claude plugin install spec-loop@spec-loop
+```
 
 ## CLI
 
@@ -67,11 +72,13 @@ spec-loop tree close
 
 `arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。
 
+`trusted-change` 的 CLI 回退链依次探测 PATH、`CLAUDE_PLUGIN_ROOT`、安装缓存最新版本与 `installed_plugins.json` 的 `installPath`。`contract init --stdin-json` 只对单引号定界符（`<<'JSON'`）的 heredoc 正文按数据对待：只有主会话的单条受控 CLI 调用可跳过禁止路径字面量扫描；启动器路径必须落在项目 `plugin/scripts`、`CLAUDE_PLUGIN_ROOT`、安装缓存或 `installPath`，子代理不享受豁免；未加引号/双引号定界符、尾随 `;`、`&&`、管道、重定向、注释或引号内的伪 heredoc 仍按普通 shell 拒绝。
+
 ## Hook 矩阵
 
-- `SessionStart`：绑定/刷新会话，注入流程提示；其他会话只提示接管；`source=clear` 在确认 owner 后失活。
+- `SessionStart`：绑定/刷新会话，注入流程提示；其他会话只提示接管；`source=clear` 在非锁超时且确认 owner 后失活。
 - `SubagentStart`：reviewer 注入轮次、bundle 与 bundle sha；worker 认领节点；auditor 注入树路径与被审计树 sha。
-- `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。
+- `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
 - `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership 与契约精确测试证据；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。
 - `SubagentStop`：落盘 `VERDICT` / `NODE_STATUS` / `AUDIT`，缺失最多阻断一次。
 - `Stop`：在状态锁内运行 gate；失败阻断一次，第二次放行并标记 `needs_user_decision`；指纹或状态变化后重新阻断。
@@ -81,6 +88,9 @@ Hook 命令统一为 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/spec-loop-hook"`；无 m
 ## 安全边界
 
 - Hook 不是沙箱。`PreToolUse` 的 shell/git 守卫是 best-effort；真正兜底是 `Stop` 门禁的指纹与范围审计。
+- `CLAUDE_PLUGIN_ROOT` 在技能/命令的 Bash 中不保证存在；`trusted-change` 会回退到安装缓存与 `installed_plugins.json`。
+- `contract init --stdin-json` 的 heredoc 正文可能包含 `forbidden_paths` 字面量；只有 `<<'JSON'` 单引号定界符的正文不是 shell 命令。豁免只覆盖主会话单条受控 CLI 调用，且启动器路径需可核验。PATH 上的 `spec-loop` 无法核验归属，仍属 best-effort 边界。
+- 启动器路径含空格时，直接 `sh "<路径>"` 调用；不要依赖未加引号的 `$SL` 展开。
 - 状态文件可被同权限进程改写；信任模型是约束诚实代理，不是对抗恶意代理。
 - `PostToolUseFailure` 的 payload 通常只有错误文本，没有完整 stdout/stderr；完整输出日志只在 `PostToolUse` 可用。
 - Windows 上的 `0700/0600` 是尽力而为，不承诺 ACL。
@@ -107,7 +117,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 270 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
+当前 280 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
 
 ## 范围边界
 

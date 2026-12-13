@@ -14,14 +14,15 @@
 | 条件 | 结果 |
 |---|---|
 | `source=clear`，owner 缺失或同会话，`active=true`，非锁超时 | 置 `active=false`，返回 `{}` |
+| `source=clear`，锁超时 | 返回 `{}`，不改状态；任务保持活跃 |
 | `source=clear`，属于其他会话 | 返回 `{}`，任务保持活跃 |
 | `is_active=true`，owner 缺失且未过期，非锁超时 | 自动把当前会话绑定为 owner，返回活跃上下文 |
-| `is_active=true`，锁超时（`_spec_loop_lock_timeout`） | 只返回活跃上下文，不绑定 owner、不写状态 |
+| `is_active=true`，锁超时（`_spec_loop_lock_timeout`），非 clear | 只返回活跃上下文，不绑定 owner、不写状态 |
 | `is_active=true`，owner 匹配 | 返回活跃上下文；owner 匹配不受空闲过期影响 |
 | `mode.active=true` 但 `is_active=false`（会话不匹配，或 owner 缺失且已过期） | 返回接管提示 |
 | `active=false`，或 schema 与 `updated_at` 无效 | 返回 `{}` |
 
-- 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。只有会话不匹配或 owner 缺失且已过期时才提示接管；`arm --takeover` 才真正接管。
+- 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。`clear` 锁超时返回 `{}`、不注入、不写状态。只有会话不匹配或 owner 缺失且已过期时才提示接管；`arm --takeover` 才真正接管。
 - `SPEC_LOOP_DISABLE=1`：在读状态前直接 `{}`。
 
 ## 状态
@@ -35,10 +36,10 @@
 
 | 事件 | 作用 |
 |---|---|
-| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；`clear` 且 owner 缺失或同会话时失活 |
+| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；`clear` 在非锁超时且 owner 缺失或同会话时失活；`clear` 锁超时返回 `{}`、不改状态 |
 | SubagentStart | reviewer 注入轮次、bundle 路径与 sha；worker 认领节点；auditor 注入树路径与树 sha |
 | PreToolUse（编辑） | 契约确认、范围与禁止路径、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝 |
-| PreToolUse（shell） | 拒绝 git 写命令；只读代理只允许只读 shell；状态与禁止路径只允许只读命令 |
+| PreToolUse（shell） | 拒绝 git 写命令；只读代理只允许只读 shell；状态与禁止路径只允许只读命令；主会话单条受控 CLI 调用例外 |
 | PostToolUse（编辑） | 记录 edit 证据、ownership 与指纹 |
 | PostToolUse/Failure（shell） | 记录测试证据：pass/fail/unknown、命令、指纹、日志 |
 | SubagentStop | 落盘 `VERDICT`、`NODE_STATUS`、`AUDIT`；缺失最多阻断一次 |
@@ -84,6 +85,7 @@
 - SessionStart `clear` 与 `compact` 未在真实 payload 完整验证。
 - PostToolUseFailure 通常只有 error，没有完整 stdout/stderr。
 - shell 与 git 守卫可被拼接绕过；不是沙箱。
+- 受控 CLI 豁免只认单条简单调用，且只接受单引号定界符 `<<'JSON'` 的 heredoc；伪造启动器路径、未加引号/双引号定界符、注释或引号内的 heredoc 标记、拼接与重定向仍拒绝；PATH 上的 `spec-loop` 无法核验归属。
 - Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
 - static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
 - tree 的完整并行派发、ownership 与语义审计仍未完成。

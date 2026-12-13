@@ -16,12 +16,28 @@ if command -v spec-loop >/dev/null 2>&1; then SL=spec-loop
 elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$CLAUDE_PLUGIN_ROOT/scripts/spec-loop" ]; then
   SL="sh $CLAUDE_PLUGIN_ROOT/scripts/spec-loop"
 else
-  echo "spec-loop CLI 不可达：停止任务，不要手写状态文件" >&2
-  exit 1
+  cache_root="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache/spec-loop/spec-loop"
+  latest=$(ls -1d "$cache_root"/*/ 2>/dev/null | sort -V 2>/dev/null | tail -n 1)
+  [ -n "$latest" ] || latest=$(ls -1d "$cache_root"/*/ 2>/dev/null | sort | tail -n 1)
+  if [ -n "$latest" ] && [ -f "${latest%/}/scripts/spec-loop" ]; then
+    SL="sh ${latest%/}/scripts/spec-loop"
+  else
+    plugins="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+    install_path=$(python -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["plugins"]["spec-loop@spec-loop"][0]["installPath"].replace("\\", "/"))' "$plugins" 2>/dev/null)
+    if [ -z "$install_path" ]; then
+      install_path=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["plugins"]["spec-loop@spec-loop"][0]["installPath"].replace("\\", "/"))' "$plugins" 2>/dev/null)
+    fi
+    if [ -n "$install_path" ] && [ -f "$install_path/scripts/spec-loop" ]; then
+      SL="sh $install_path/scripts/spec-loop"
+    else
+      echo "spec-loop CLI 不可达：停止任务，不要手写状态文件" >&2
+      exit 1
+    fi
+  fi
 fi
 ```
 
-后续命令都通过 `$SL` 调用。不要手写状态文件；不要绕过 `contract_hash`、`bundle_sha256`、`diff_sha256`。
+后续命令都通过 `$SL` 调用。变量不跨 Bash 调用保留：提交契约时，在同一次 Bash 调用里内联 `SL="sh <启动器>"`，再用 `$SL contract init --stdin-json <<'JSON'`。不要手写状态文件；不要绕过 `contract_hash`、`bundle_sha256`、`diff_sha256`。
 
 ## 阶段 0：适用与风险分级
 

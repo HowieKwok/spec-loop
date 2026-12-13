@@ -1,9 +1,11 @@
 """P3 Hook 事件处理器：范围、证据、子代理与 Stop 门禁。"""
 
 import hashlib
+import json
 import math
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 
@@ -28,6 +30,20 @@ STATE_DIR_RE = re.compile(
 READONLY_FIRST = frozenset(
     {"cat", "type", "head", "tail", "grep", "rg", "ls", "dir", "stat", "wc", "test", "find"}
 )
+# 受控 CLI 状态操作：只允许单条简单调用，禁止任何 shell 拼接与重定向。
+CLI_COMMANDS = frozenset(
+    {"arm", "off", "clean", "status", "doctor", "contract", "evidence",
+     "bundle", "review", "gate", "report", "tree"}
+)
+SHELL_OPERATORS = (";", "&&", "||", "|", "&", ">", "<", "`", "$(", "#")
+# 只认行尾的严格 heredoc 头；只用 shell 的空格/制表符语义，避免 Unicode 空白错位。
+STRICT_HEREDOC_RE = re.compile(
+    r"^(?P<prefix>.*[^ \t])[ \t]+<<-?[ \t]*(?P<quote>['\"]?)"
+    r"(?P<delim>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)[ \t]*$"
+)
+ASSIGN_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+VAR_TOKEN_RE = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$")
+ENV_PATH_RE = re.compile(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)$")
 
 
 def _forbidden_in_text(prefix, text):
@@ -54,6 +70,217 @@ def _shell_readonly(command):
     if first == "find" and ("-delete" in text or "-exec" in text):
         return False
     return True
+
+
+def _real(path):
+    try:
+        return os.path.normcase(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        return None
+
+
+def _expand_path(token, env):
+    """展开路径开头的 $VAR / ${VAR}，其余部分原样保留。"""
+    match = ENV_PATH_RE.match(str(token))
+    if not match:
+        return str(token)
+    name, rest = match.group(1), match.group(2)
+    value = (env or {}).get(name) or os.environ.get(name)
+    if not value:
+        return str(token)
+    return str(value) + rest
+
+
+def _launcher_paths(root, env):
+    """可信启动器 realpath：项目内 plugin/scripts、插件根、缓存与已安装清单。"""
+    env = env or {}
+    directories = []
+    if root:
+        directories.append(Path(root) / "plugin" / "scripts")
+    plugin_root = env.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if plugin_root:
+        directories.append(Path(plugin_root) / "scripts")
+    home = env.get("HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    config_root = env.get("CLAUDE_CONFIG_DIR") or str(Path(home) / ".claude")
+    for base in (Path(config_root), Path(home) / ".claude"):
+        cache = base / "plugins" / "cache" / "spec-loop" / "spec-loop"
+        try:
+            directories.extend(cache.glob("*/scripts"))
+        except OSError:
+            pass
+    for manifest in (
+        Path(config_root) / "plugins" / "installed_plugins.json",
+        Path(home) / ".claude" / "plugins" / "installed_plugins.json",
+    ):
+        try:
+            value = json.loads(manifest.read_text(encoding="utf-8"))
+            entries = (value.get("plugins") or {}).get("spec-loop@spec-loop") or []
+            for entry in entries:
+                install = entry.get("installPath") if isinstance(entry, dict) else None
+                if isinstance(install, str) and install.strip():
+                    directories.append(Path(install) / "scripts")
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    paths = set()
+    for directory in directories:
+        for name in ("spec-loop", "spec_loop_hook.py"):
+            real = _real(directory / name)
+            if real:
+                paths.add(real)
+    return paths
+
+
+def _launcher_ok(token, root, env, launchers, name):
+    expanded = os.path.expanduser(_expand_path(token, env))
+    path = Path(expanded)
+    # 相对路径会随 Bash cwd 变化，拒绝以免守卫解析与真实执行不一致。
+    if not path.is_absolute():
+        return False
+    real = _real(path)
+    return real is not None and real in launchers and path.name.lower() == name
+
+
+def _has_forbidden_space(line):
+    """shell 只把空格/制表符当分隔；其他空白（含 CR/NBSP/全角空格）一律不豁免。"""
+    return any(ch.isspace() and ch not in " \t" for ch in line)
+
+
+def _strip_heredocs(command):
+    """只剥离行尾严格 heredoc 的正文；畸形、未闭合或可疑头返回 None。"""
+    # 按 LF 切分；splitlines 会把 \f、U+2028 等也当行边界，与 shell 不一致。
+    lines = str(command or "").split("\n")
+    kept = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = STRICT_HEREDOC_RE.match(line)
+        if not match:
+            kept.append(line)
+            index += 1
+            continue
+        prefix = match.group("prefix")
+        # 只有单引号定界符禁止展开；其他形式正文可能执行 $()/反引号，放弃豁免。
+        if match.group("quote") != "'":
+            return None
+        # 注释、多个 << 或引号干扰会改变 shell 解析，直接放弃豁免。
+        if "#" in prefix or "<<" in prefix:
+            return None
+        delimiter = match.group("delim")
+        allow_tabs = "<<-" in match.group(0)
+        kept.append(prefix)
+        index += 1
+        closed = False
+        while index < len(lines):
+            candidate = lines[index]
+            if (candidate.lstrip("\t") if allow_tabs else candidate) == delimiter:
+                closed = True
+                index += 1
+                break
+            index += 1
+        if not closed:
+            return None
+    return "\n".join(kept)
+
+
+def _split_words(text):
+    try:
+        return shlex.split(str(text), posix=True)
+    except ValueError:
+        return []
+
+
+def _cli_prefix(tokens, root, env, launchers):
+    """识别可信 CLI 启动器并返回其后的参数；不是受控入口时返回 None。"""
+    if not tokens:
+        return None
+    first = tokens[0].lower()
+    if first in ("sh", "bash", "dash", "zsh"):
+        if len(tokens) < 2:
+            return None
+        if not _launcher_ok(tokens[1], root, env, launchers, "spec-loop"):
+            return None
+        return tokens[2:]
+    if first in ("python", "python3", "py"):
+        if len(tokens) < 3 or tokens[2].lower() != "cli":
+            return None
+        if not _launcher_ok(tokens[1], root, env, launchers, "spec_loop_hook.py"):
+            return None
+        return tokens[3:]
+    path = tokens[0].replace("\\", "/").rstrip("/").lower()
+    if path == "spec-loop":
+        # PATH 上的 CLI 无法核验归属；保持 best-effort。
+        return tokens[1:]
+    if not _launcher_ok(tokens[0], root, env, launchers, "spec-loop"):
+        return None
+    return tokens[1:]
+
+
+def _assignment_value(line):
+    """解析纯赋值；含运算符或未引用空白时返回 None。"""
+    if _has_forbidden_space(line) or any(item in line for item in SHELL_OPERATORS):
+        return None
+    match = ASSIGN_LINE_RE.match(line)
+    if not match:
+        return None
+    raw = match.group(2).strip(" \t")
+    if raw[:1] in ("'", '"'):
+        if len(raw) < 2 or raw[-1] != raw[0]:
+            return None
+        return match.group(1), raw[1:-1]
+    if re.search(r"[ \t]", raw):
+        return None
+    return match.group(1), raw
+
+
+def _controlled_cli(command, root, env):
+    """判断是否为单条受控 CLI 状态操作；只读代理与子代理已由调用方排除。"""
+    kept = _strip_heredocs(command)
+    if kept is None:
+        return False
+    lines = [line.strip(" \t") for line in kept.split("\n")]
+    lines = [line for line in lines if line]
+    if not lines:
+        return False
+    assignments = {}
+    for line in lines[:-1]:
+        parsed = _assignment_value(line)
+        if parsed is None:
+            return False
+        name, value = parsed
+        assignments[name] = value
+    command_line = lines[-1]
+    if _has_forbidden_space(command_line):
+        return False
+    if any(item in command_line for item in SHELL_OPERATORS):
+        return False
+    tokens = _split_words(command_line)
+    if not tokens:
+        return False
+    launchers = _launcher_paths(root, env)
+    used = set()
+    match = VAR_TOKEN_RE.match(tokens[0])
+    if match:
+        name = match.group(1)
+        value = assignments.get(name)
+        if value is None:
+            return False
+        value_tokens = _split_words(value)
+        # 变量值只能是启动器本身，防止把子命令或拼接藏进变量。
+        if _cli_prefix(value_tokens, root, env, launchers) != []:
+            return False
+        used.add(name)
+        tokens = value_tokens + tokens[1:]
+    elif assignments:
+        # 有前置赋值时命令词必须是变量，避免 PATH 等赋值影响命令解析。
+        return False
+    if set(assignments) - used:
+        return False
+    args = _cli_prefix(tokens, root, env, launchers)
+    if args is None or not args:
+        return False
+    if any("$" in arg or "`" in arg for arg in args):
+        return False
+    return args[0].lower() in CLI_COMMANDS
 
 
 def role_of(agent_type):
@@ -311,13 +538,16 @@ def _pre_edit(payload, env):
 
 def _pre_shell(payload, env):
     command = (payload.get("tool_input") or {}).get("command")
-    if rules.classify_command(command) == "write":
-        return _deny("spec-loop：拒绝 git 写命令；提交/推送由用户手动完成。")
-    text = str(command or "").replace("\\", "/").lower()
     role = role_of(payload.get("agent_type"))
+    # 只读/节点代理优先拒绝，CLI 豁免只适用于主会话。
     if role in ("reviewer", "auditor", "worker") and not _shell_readonly(command):
         return _deny("spec-loop：只读/节点代理只允许 shell 只读命令。")
     root = paths.project_root(payload, env)
+    if not payload.get("agent_id") and _controlled_cli(command, root, env):
+        return {}
+    if rules.classify_command(command) == "write":
+        return _deny("spec-loop：拒绝 git 写命令；提交/推送由用户手动完成。")
+    text = str(command or "").replace("\\", "/").lower()
     contract_value = state.read_contract(root) if root else None
     protected = bool(STATE_DIR_RE.search(text) or GIT_DIR_RE.search(text))
     if isinstance(contract_value, dict):
