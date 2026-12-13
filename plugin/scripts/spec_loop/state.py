@@ -231,7 +231,8 @@ def status_summary(root):
         outcome = item.get("outcome")
         if outcome in counts:
             counts[outcome] += 1
-    review = read_json(root, REVIEW) or {}
+    review_raw = read_json(root, REVIEW)
+    review = review_raw or {}
     gate = read_json(root, GATE) or {}
     tree = read_json(root, TREE) or {}
     nodes = tree.get("nodes") if isinstance(tree.get("nodes"), list) else []
@@ -250,30 +251,39 @@ def status_summary(root):
         review.get("task_id") == mode.get("task_id")
         and review.get("contract_hash") == current_hash
     )
-    review_optional = contract.get("review_required") is False
+    # 与 gate/report 一致：缺 review_required 键视为未要求审查。
+    review_optional = not contract.get("review_required")
     # gate pass 必须对应同一轮审查包；重建 bundle 后应回到 review。
     review_ready = review_optional or (
         review_current
         and review.get("status") == "pass"
         and review.get("bundle_sha256") == gate.get("review_bundle_sha256")
     )
+    # report 会把 review.json 变化判为 gate 过期，stage 需采用同一口径。
+    review_sha = (
+        hashlib.sha256(canonical(review_raw).encode("utf-8")).hexdigest()
+        if isinstance(review_raw, dict)
+        else None
+    )
     gate_current = (
         gate.get("contract_hash") == current_hash
         and gate.get("result") == "pass"
         and review_ready
+        and gate.get("review_sha256") == review_sha
     )
     stage = None
     if contract:
-        if gate_current and Path(store(root).path(REPORT)).is_file():
+        # 契约未确认时优先回到 contract；同草案 re-init 的哈希不变也适用。
+        if not contract.get("confirmed_at"):
+            stage = "contract"
+        elif gate_current and Path(store(root).path(REPORT)).is_file():
             stage = "report"
         elif gate_current:
             stage = "gate"
         elif review_current:
             stage = "review"
-        elif contract.get("confirmed_at"):
-            stage = "change"
         else:
-            stage = "contract"
+            stage = "change"
     return {
         "active": effective,
         "kind": mode.get("kind"),

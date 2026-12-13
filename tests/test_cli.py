@@ -1,5 +1,6 @@
 """P2a CLI：arm/off/clean/status/doctor 与 contract。"""
 
+import hashlib
 import io
 import json
 import pathlib
@@ -38,6 +39,10 @@ def draft():
         "verification_mode": "test",
         "review_required": True,
     }
+
+
+def review_sha(value):
+    return hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
 
 
 class CliTest(unittest.TestCase):
@@ -195,15 +200,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "change"
         )
-        state.store(self.root).write(
-            state.REVIEW,
-            {
-                "status": "pass",
-                "task_id": task_id,
-                "contract_hash": contract_hash,
-                "bundle_sha256": "b1",
-            },
-        )
+        review_b1 = {
+            "status": "pass",
+            "task_id": task_id,
+            "contract_hash": contract_hash,
+            "bundle_sha256": "b1",
+        }
+        state.store(self.root).write(state.REVIEW, review_b1)
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "review"
         )
@@ -213,6 +216,7 @@ class CliTest(unittest.TestCase):
                 "result": "pass",
                 "contract_hash": contract_hash,
                 "review_bundle_sha256": "b1",
+                "review_sha256": review_sha(review_b1),
             },
         )
         self.assertEqual(
@@ -231,26 +235,120 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "review"
         )
-        state.store(self.root).write(
-            state.REVIEW,
-            {
-                "status": "pass",
-                "task_id": task_id,
-                "contract_hash": contract_hash,
-                "bundle_sha256": "b2",
-            },
-        )
+        review_b2 = {
+            "status": "pass",
+            "task_id": task_id,
+            "contract_hash": contract_hash,
+            "bundle_sha256": "b2",
+        }
+        state.store(self.root).write(state.REVIEW, review_b2)
         state.store(self.root).write(
             state.GATE,
             {
                 "result": "pass",
                 "contract_hash": contract_hash,
                 "review_bundle_sha256": "b2",
+                "review_sha256": review_sha(review_b2),
             },
         )
         state.write_text(self.root, state.REPORT, "# report\n")
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
+
+    def test_status_stage_returns_to_contract_after_reinit(self):
+        mode = self.arm()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        self.call(["contract", "confirm", "--yes"])
+        review = {
+            "status": "pass",
+            "task_id": mode["task_id"],
+            "contract_hash": contract["hash"],
+            "bundle_sha256": "b1",
+        }
+        state.store(self.root).write(state.REVIEW, review)
+        state.store(self.root).write(
+            state.GATE,
+            {
+                "result": "pass",
+                "contract_hash": contract["hash"],
+                "review_bundle_sha256": "b1",
+                "review_sha256": review_sha(review),
+            },
+        )
+        state.write_text(self.root, state.REPORT, "# report\n")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
+        # 同草案重新 init：哈希不变但未确认，stage 必须回到 contract。
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        reinit = state.read_contract(self.root)
+        self.assertEqual(reinit["hash"], contract["hash"])
+        self.assertIsNone(reinit["confirmed_at"])
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "contract"
+        )
+
+    def test_status_stage_missing_review_required_matches_gate(self):
+        self.arm()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        self.call(["contract", "confirm", "--yes"])
+        contract = state.read_contract(self.root)
+        # 手工模拟缺键的旧状态；hash 字段保持原值，仅验证 stage 语义。
+        contract.pop("review_required")
+        state.store(self.root).write(state.CONTRACT, contract)
+        state.store(self.root).write(
+            state.GATE,
+            {"result": "pass", "contract_hash": contract["hash"]},
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
+        )
+        state.write_text(self.root, state.REPORT, "# report\n")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
+
+    def test_status_stage_expires_gate_when_review_changes(self):
+        mode = self.arm()
+        draft_no_review = dict(draft())
+        draft_no_review["review_required"] = False
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft_no_review))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        self.call(["contract", "confirm", "--yes"])
+        review = {
+            "status": "pending",
+            "task_id": mode["task_id"],
+            "contract_hash": contract["hash"],
+            "bundle_sha256": "b1",
+        }
+        state.store(self.root).write(state.REVIEW, review)
+        state.store(self.root).write(
+            state.GATE,
+            {
+                "result": "pass",
+                "contract_hash": contract["hash"],
+                "review_bundle_sha256": "b1",
+                "review_sha256": review_sha(review),
+            },
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
+        )
+        state.write_text(self.root, state.REPORT, "# report\n")
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "report"
+        )
+        # 重建 bundle 会重写 review.json；bundle_sha 不变也不得显示 gate/report。
+        changed = dict(review, updated_at=1.0, revision=2)
+        state.store(self.root).write(state.REVIEW, changed)
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
         )
 
     def test_status_stage_report_without_review(self):

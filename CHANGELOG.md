@@ -18,6 +18,7 @@
 - 无 GNU `sort -V` 时按版本数字元组选择最新缓存，避免字典序把 `0.9.0` 排在 `0.10.0` 之后。
 - `trusted-change` 回退链的 `installPath` 分支补 `py -3`，并在缓存探测前设置 `PYTHONUTF8=1`，覆盖只有 `py` 启动器与非 UTF-8 代码页的 Windows。
 - `status --json` 新增 `stage`，表示 `contract`/`change`/`review`/`gate`/`report` 流程阶段；`phase` 仍只表示契约阶段。
+- `status --json` 的 `stage` 修正三处边界：重新 `contract init` 未确认时回到 `contract`；缺 `review_required` 键时与 gate/report 一样视为未要求审查；`review.json` 变化后即使 bundle 未变，也不再显示 `gate`/`report`。
 
 ### Tests
 
@@ -27,6 +28,7 @@
 - 补齐 `forbidden_paths` 编辑与相对路径 shell 写入的负向用例。
 - 新增 MSYS `HOME=/c/...`、反斜杠 `installPath` 与无 `sort -V` 的回归用例。
 - 新增只有 `py -3` 启动器的清单回退用例，以及 `stage` 各阶段的展示用例。
+- 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 
 ## 0.1.0 — 2026-12-12
 
