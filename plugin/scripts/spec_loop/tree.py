@@ -689,7 +689,18 @@ def first_pending(tree, agent_id=None):
     if agent_id:
         bound = binding_node(tree, agent_id)
         if bound:
-            return node_by_id(tree, bound)
+            node = node_by_id(tree, bound)
+            if not node:
+                return None
+            status = node.get("status")
+            if status == "running":
+                return node
+            if status not in ("pending", "done", "blocked", "failed"):
+                return None
+            # 已绑定但非 running 时仍需通过依赖检查，避免损坏树绕过。
+            if _dependencies_done(tree, node.get("id")):
+                return node
+            return None
     queue = tree.get("dispatch_queue") if isinstance(tree, dict) else []
     for item in queue or []:
         if (

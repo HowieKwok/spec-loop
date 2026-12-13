@@ -516,6 +516,36 @@ class TreeTest(unittest.TestCase):
             self.assertEqual({item["id"] for item in blocked}, {"n1", "n2"})
             self.assertTrue(all(item["invalid"] for item in blocked))
 
+    def test_bound_pending_node_cannot_bypass_dependencies(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            tree_mod.init(root, payload(nodes=nodes), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            tree["edges"] = [{"from": "nope", "to": "n2"}]
+            tree["dispatch_queue"] = [
+                {"node_id": "n2", "agent_id": "w1", "status": "pending"}
+            ]
+            state.store(root).write(state.TREE, tree)
+            self.assertIsNone(tree_mod.claim(root, "w1"))
+
+    def test_bound_pending_ready_node_can_be_claimed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            tree_mod.init(root, payload(nodes=nodes), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            tree["dispatch_queue"] = [
+                {"node_id": "n1", "agent_id": "w1", "status": "pending"}
+            ]
+            state.store(root).write(state.TREE, tree)
+            self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+            tree_mod.finish(root, "w1", "done")
+            # 已完成节点允许同一 agent 重试；依赖仍须满足。
+            self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+
     def test_dangling_source_blocks_whole_tree(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

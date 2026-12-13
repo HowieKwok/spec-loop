@@ -44,7 +44,7 @@
 - 新增树摘要转义/过期/坏字段、证据窗口、close 各复制失败点与 auditor 未完成节点断言的回归用例。
 - 新增 bundle 状态标签与未知状态回退断言。
 - 新增 report Diff 审计状态标签断言。
-- 新增依赖就绪认领、阻塞源可见性、损坏边 fail-closed、status blocked 输出、仅 checks 单边过期与审计原因前缀断言；Hook 侧覆盖九种损坏边形态，CLI 锁定 waiting_for，多节点用例锁定全树阻塞。
+- 新增依赖就绪认领、阻塞源可见性、损坏边 fail-closed、status blocked 输出、仅 checks 单边过期与审计原因前缀断言；Hook 侧覆盖十种损坏边形态，CLI 锁定 waiting_for，多节点用例锁定全树阻塞。
 - 新增 close 删除回滚与内容一致、依赖环/边缺失/多根重叠、merge_audit checks 保留与 legacy audit 回退断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 
