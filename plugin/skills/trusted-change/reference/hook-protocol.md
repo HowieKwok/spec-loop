@@ -33,7 +33,7 @@
 - 错误日志在用户级目录，不写项目内。
 - `tree close` 归档 tree/audit 与 `gate.json` 快照；复制或删除快照中途失败时回滚并保持可重试；回滚也失败时抛错并提示从归档手工恢复；当前 `gate.json` 保持不变。
 - 树任务的 bundle 拼入节点摘要、covers 与 audit 结果，不占 diff/未跟踪/上下文预算。
-- `tree.claim` 只选择 edges 入边源节点全部 done 的 pending 节点；依赖未完成时 SubagentStart 返回“无待派发节点”，并列出 `tree status` 的 `blocked` 节点与阻塞源。源 blocked/failed 时下游不会认领。损坏的 edges（非列表、显式 null、边非对象、缺/非字符串 `from` 或 `to`）按 fail-closed 处理，并在 status 中显示 `<invalid edge(s)>`；`blocked` 条目含 `blocked_sources`。损坏边提示为“树数据损坏，修复 tree.json 或升级”。
+- `tree.claim` 只选择 edges 入边源节点全部 done 的 pending 节点；依赖未完成时 SubagentStart 返回“无待派发节点”，并列出 `tree status` 的 `blocked` 节点与阻塞源。源 blocked/failed 时下游不会认领。损坏的 edges（非列表、显式 null、边非对象、缺/空/非字符串 `from` 或 `to`、悬空 `from`/`to`）按全树 fail-closed 处理：任一损坏边都会让所有 pending 节点不可认领，直到修复 tree.json；status 显示 `<invalid edge(s)>`，`blocked` 条目含 `blocked_sources`。损坏边提示为“树数据损坏，修复 tree.json 或升级”。
 
 ## Hook 矩阵
 

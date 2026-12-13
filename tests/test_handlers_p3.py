@@ -297,6 +297,10 @@ class SubagentStartHandlerTest(unittest.TestCase):
             ("missing-to", [{"from": "n1"}]),
             ("non-string-from", [{"from": 123, "to": "n1"}]),
             ("missing-source", [{"from": "nope", "to": "n1"}]),
+            ("missing-target", [{"from": "n1", "to": "nope"}]),
+            ("empty-to", [{"from": "n1", "to": ""}]),
+            ("empty-from", [{"from": "", "to": "n1"}]),
+            ("non-string-to", [{"from": "n1", "to": 123}]),
         ]
         for name, edges in cases:
             with self.subTest(case=name):

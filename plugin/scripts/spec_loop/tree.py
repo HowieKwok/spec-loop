@@ -619,10 +619,14 @@ def _dependencies_done(tree, node_id):
         if parsed is None:
             return False
         target, source_id = parsed
+        if target not in by_id:
+            return False
+        source = by_id.get(source_id)
+        if not source:
+            return False
         if target != node_id:
             continue
-        source = by_id.get(source_id)
-        if not source or source.get("status") != "done":
+        if source.get("status") != "done":
             return False
     return True
 
@@ -653,12 +657,16 @@ def dependency_blockers(tree):
                 invalid = True
                 continue
             target, source_id = parsed
-            if target != node.get("id"):
+            if target not in nodes:
+                waiting.append("<invalid edge>")
+                invalid = True
                 continue
             source = nodes.get(source_id)
             if not source:
                 waiting.append("<invalid edge>")
                 invalid = True
+                continue
+            if target != node.get("id"):
                 continue
             status = source.get("status")
             if status != "done":

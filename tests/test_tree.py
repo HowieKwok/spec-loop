@@ -478,6 +478,10 @@ class TreeTest(unittest.TestCase):
             ("missing-to", [{"from": "n1"}], "<invalid edge>"),
             ("non-string-from", [{"from": 123, "to": "n1"}], "<invalid edge>"),
             ("missing-source", [{"from": "nope", "to": "n1"}], "<invalid edge>"),
+            ("missing-target", [{"from": "n1", "to": "nope"}], "<invalid edge>"),
+            ("empty-to", [{"from": "n1", "to": ""}], "<invalid edge>"),
+            ("empty-from", [{"from": "", "to": "n1"}], "<invalid edge>"),
+            ("non-string-to", [{"from": "n1", "to": 123}], "<invalid edge>"),
         ]
         for name, edges, marker in cases:
             with self.subTest(case=name):
@@ -497,6 +501,34 @@ class TreeTest(unittest.TestCase):
                     self.assertTrue(blocked)
                     self.assertIn(marker, blocked[0]["waiting_for"])
                     self.assertTrue(blocked[0]["invalid"])
+
+    def test_corrupt_edge_blocks_whole_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            tree_mod.init(root, payload(nodes=nodes), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            tree["edges"] = [{"from": 123, "to": "n2"}]
+            state.store(root).write(state.TREE, tree)
+            self.assertIsNone(tree_mod.claim(root, "w1"))
+            blocked = tree_mod.status(root)["blocked"]
+            self.assertEqual({item["id"] for item in blocked}, {"n1", "n2"})
+            self.assertTrue(all(item["invalid"] for item in blocked))
+
+    def test_dangling_source_blocks_whole_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            tree_mod.init(root, payload(nodes=nodes), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            tree["edges"] = [{"from": "nope", "to": "n2"}]
+            state.store(root).write(state.TREE, tree)
+            self.assertIsNone(tree_mod.claim(root, "w1"))
+            blocked = tree_mod.status(root)["blocked"]
+            self.assertEqual({item["id"] for item in blocked}, {"n1", "n2"})
+            self.assertTrue(all(item["invalid"] for item in blocked))
 
     def test_tree_cli_status_prints_blocked(self):
         with tempfile.TemporaryDirectory() as d:
