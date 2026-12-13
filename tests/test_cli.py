@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
 
-from spec_loop import cli, state  # noqa: E402
+from spec_loop import cli, fingerprint, state  # noqa: E402
 from spec_loop.paths import state_dir  # noqa: E402
 
 
@@ -54,10 +54,15 @@ class CliTest(unittest.TestCase):
             "SPEC_LOOP_HOME": str(self.root / "home"),
             "CLAUDE_CODE_SESSION_ID": "s1",
         }
+        # 可控指纹；测试通过修改 self.fp 模拟工作树/HEAD 变化。
+        self.fp = {"diff_sha256": "d1", "git_head": "abc123"}
         self.patches = [
             mock.patch.object(cli.gitread, "toplevel", lambda _cwd: self.root),
             mock.patch.object(cli.gitread, "head", lambda _root: "abc123"),
             mock.patch.object(cli.gitread, "status_lines", lambda _root: []),
+            mock.patch.object(
+                fingerprint, "code_fingerprint", lambda _root: dict(self.fp)
+            ),
         ]
         for patch in self.patches:
             patch.start()
@@ -77,6 +82,25 @@ class CliTest(unittest.TestCase):
         code, out, err = self.call(["arm", "--goal", "test goal", "--json"])
         self.assertEqual(code, 0, err)
         return json.loads(out)
+
+    def gate_pass(self, task_id, contract_hash, **extra):
+        """构造与当前指纹匹配的 gate pass 记录。"""
+        value = {
+            "result": "pass",
+            "task_id": task_id,
+            "contract_hash": contract_hash,
+            "diff_sha256": self.fp["diff_sha256"],
+            "git_head": self.fp["git_head"],
+        }
+        value.update(extra)
+        return value
+
+    def write_bundle(self, text):
+        """写磁盘审查包并返回其 sha256。"""
+        path = state_dir(self.root) / "review-bundle.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def test_arm_writes_mode_requirement_and_exclude(self):
         mode = self.arm()
@@ -200,11 +224,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "change"
         )
+        bundle_b1 = self.write_bundle("b1")
         review_b1 = {
             "status": "pass",
             "task_id": task_id,
             "contract_hash": contract_hash,
-            "bundle_sha256": "b1",
+            "bundle_sha256": bundle_b1,
         }
         state.store(self.root).write(state.REVIEW, review_b1)
         self.assertEqual(
@@ -212,24 +237,25 @@ class CliTest(unittest.TestCase):
         )
         state.store(self.root).write(
             state.GATE,
-            {
-                "result": "pass",
-                "contract_hash": contract_hash,
-                "review_bundle_sha256": "b1",
-                "review_sha256": review_sha(review_b1),
-            },
+            self.gate_pass(
+                task_id,
+                contract_hash,
+                review_bundle_sha256=bundle_b1,
+                review_sha256=review_sha(review_b1),
+            ),
         )
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
         )
         # 重建 bundle 后 review 回到 pending，stage 应退回 review。
+        bundle_b2 = self.write_bundle("b2")
         state.store(self.root).write(
             state.REVIEW,
             {
                 "status": "pending",
                 "task_id": task_id,
                 "contract_hash": contract_hash,
-                "bundle_sha256": "b2",
+                "bundle_sha256": bundle_b2,
             },
         )
         self.assertEqual(
@@ -239,17 +265,17 @@ class CliTest(unittest.TestCase):
             "status": "pass",
             "task_id": task_id,
             "contract_hash": contract_hash,
-            "bundle_sha256": "b2",
+            "bundle_sha256": bundle_b2,
         }
         state.store(self.root).write(state.REVIEW, review_b2)
         state.store(self.root).write(
             state.GATE,
-            {
-                "result": "pass",
-                "contract_hash": contract_hash,
-                "review_bundle_sha256": "b2",
-                "review_sha256": review_sha(review_b2),
-            },
+            self.gate_pass(
+                task_id,
+                contract_hash,
+                review_bundle_sha256=bundle_b2,
+                review_sha256=review_sha(review_b2),
+            ),
         )
         state.write_text(self.root, state.REPORT, "# report\n")
         self.assertEqual(
@@ -262,21 +288,22 @@ class CliTest(unittest.TestCase):
             self.call(["contract", "init", "--stdin-json"])
         contract = state.read_contract(self.root)
         self.call(["contract", "confirm", "--yes"])
+        bundle_b1 = self.write_bundle("b1")
         review = {
             "status": "pass",
             "task_id": mode["task_id"],
             "contract_hash": contract["hash"],
-            "bundle_sha256": "b1",
+            "bundle_sha256": bundle_b1,
         }
         state.store(self.root).write(state.REVIEW, review)
         state.store(self.root).write(
             state.GATE,
-            {
-                "result": "pass",
-                "contract_hash": contract["hash"],
-                "review_bundle_sha256": "b1",
-                "review_sha256": review_sha(review),
-            },
+            self.gate_pass(
+                mode["task_id"],
+                contract["hash"],
+                review_bundle_sha256=bundle_b1,
+                review_sha256=review_sha(review),
+            ),
         )
         state.write_text(self.root, state.REPORT, "# report\n")
         self.assertEqual(
@@ -293,7 +320,7 @@ class CliTest(unittest.TestCase):
         )
 
     def test_status_stage_missing_review_required_matches_gate(self):
-        self.arm()
+        mode = self.arm()
         with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
             self.call(["contract", "init", "--stdin-json"])
         self.call(["contract", "confirm", "--yes"])
@@ -303,7 +330,7 @@ class CliTest(unittest.TestCase):
         state.store(self.root).write(state.CONTRACT, contract)
         state.store(self.root).write(
             state.GATE,
-            {"result": "pass", "contract_hash": contract["hash"]},
+            self.gate_pass(mode["task_id"], contract["hash"]),
         )
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
@@ -321,21 +348,22 @@ class CliTest(unittest.TestCase):
             self.call(["contract", "init", "--stdin-json"])
         contract = state.read_contract(self.root)
         self.call(["contract", "confirm", "--yes"])
+        bundle_b1 = self.write_bundle("b1")
         review = {
             "status": "pending",
             "task_id": mode["task_id"],
             "contract_hash": contract["hash"],
-            "bundle_sha256": "b1",
+            "bundle_sha256": bundle_b1,
         }
         state.store(self.root).write(state.REVIEW, review)
         state.store(self.root).write(
             state.GATE,
-            {
-                "result": "pass",
-                "contract_hash": contract["hash"],
-                "review_bundle_sha256": "b1",
-                "review_sha256": review_sha(review),
-            },
+            self.gate_pass(
+                mode["task_id"],
+                contract["hash"],
+                review_bundle_sha256=bundle_b1,
+                review_sha256=review_sha(review),
+            ),
         )
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
@@ -351,8 +379,77 @@ class CliTest(unittest.TestCase):
             json.loads(self.call(["status", "--json"])[1])["stage"], "review"
         )
 
+    def test_status_stage_expires_gate_after_worktree_change(self):
+        mode = self.arm()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        self.call(["contract", "confirm", "--yes"])
+        bundle_b1 = self.write_bundle("b1")
+        review = {
+            "status": "pass",
+            "task_id": mode["task_id"],
+            "contract_hash": contract["hash"],
+            "bundle_sha256": bundle_b1,
+        }
+        state.store(self.root).write(state.REVIEW, review)
+        state.store(self.root).write(
+            state.GATE,
+            self.gate_pass(
+                mode["task_id"],
+                contract["hash"],
+                review_bundle_sha256=bundle_b1,
+                review_sha256=review_sha(review),
+            ),
+        )
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "gate"
+        )
+        # 工作树出现新改动后旧 gate 过期。
+        self.fp["diff_sha256"] = "d2"
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+        )
+        # HEAD 变化同样使 gate 过期。
+        self.fp["diff_sha256"] = "d1"
+        self.fp["git_head"] = "def456"
+        self.assertEqual(
+            json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+        )
+
+    def test_status_stage_degrades_when_fingerprint_fails(self):
+        mode = self.arm()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(draft()))):
+            self.call(["contract", "init", "--stdin-json"])
+        contract = state.read_contract(self.root)
+        self.call(["contract", "confirm", "--yes"])
+        bundle_sha = self.write_bundle("b1")
+        review = {
+            "status": "pass",
+            "task_id": mode["task_id"],
+            "contract_hash": contract["hash"],
+            "bundle_sha256": bundle_sha,
+        }
+        state.store(self.root).write(state.REVIEW, review)
+        state.store(self.root).write(
+            state.GATE,
+            self.gate_pass(
+                mode["task_id"],
+                contract["hash"],
+                review_bundle_sha256=bundle_sha,
+                review_sha256=review_sha(review),
+            ),
+        )
+        # 指纹不可用时保守退回，不崩溃也不误报 gate。
+        with mock.patch.object(
+            fingerprint, "code_fingerprint", side_effect=RuntimeError("boom")
+        ):
+            self.assertEqual(
+                json.loads(self.call(["status", "--json"])[1])["stage"], "review"
+            )
+
     def test_status_stage_report_without_review(self):
-        self.arm()
+        mode = self.arm()
         draft_no_review = dict(draft())
         draft_no_review["review_required"] = False
         with mock.patch("sys.stdin", io.StringIO(json.dumps(draft_no_review))):
@@ -361,7 +458,7 @@ class CliTest(unittest.TestCase):
         self.call(["contract", "confirm", "--yes"])
         state.store(self.root).write(
             state.GATE,
-            {"result": "pass", "contract_hash": contract["hash"]},
+            self.gate_pass(mode["task_id"], contract["hash"]),
         )
         self.assertEqual(
             json.loads(self.call(["status", "--json"])[1])["stage"], "gate"

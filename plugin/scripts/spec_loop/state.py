@@ -9,6 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import fingerprint
 from .mode import TTL_SECONDS, is_active
 from .paths import state_dir
 from .store import Store, replace
@@ -247,8 +248,10 @@ def status_summary(root):
     # stage 表示流程阶段；phase 仍只表示契约阶段（init/red）。
     # Stop Hook 也会写 gate.json，因此只认通过且属于当前契约的产物。
     current_hash = contract.get("hash")
+    # 与 report 一致：任务归属以契约为准，mode 只作兜底。
+    task_id = contract.get("task_id") or mode.get("task_id")
     review_current = (
-        review.get("task_id") == mode.get("task_id")
+        review.get("task_id") == task_id
         and review.get("contract_hash") == current_hash
     )
     # 与 gate/report 一致：缺 review_required 键视为未要求审查。
@@ -265,9 +268,33 @@ def status_summary(root):
         if isinstance(review_raw, dict)
         else None
     )
+    # 仅在 gate 已通过且契约已确认时扫描工作树，避免普通 status 变慢。
+    gate_passed = gate.get("result") == "pass"
+    if gate_passed and contract.get("confirmed_at"):
+        try:
+            current_fp = fingerprint.code_fingerprint(root)
+        except Exception:
+            current_fp = {}
+    else:
+        current_fp = {}
+    # 与 report 一致：比较磁盘上的 review-bundle.md，而不只是 review.json 记录。
+    bundle_sha = None
+    if gate_passed:
+        bundle_path = Path(store(root).path("review-bundle.md"))
+        try:
+            if bundle_path.is_file():
+                bundle_sha = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+        except OSError:
+            bundle_sha = None
+    fp_ok = current_fp.get("diff_sha256") is not None
     gate_current = (
-        gate.get("contract_hash") == current_hash
-        and gate.get("result") == "pass"
+        gate_passed
+        and fp_ok
+        and gate.get("task_id") == task_id
+        and gate.get("contract_hash") == current_hash
+        and gate.get("diff_sha256") == current_fp.get("diff_sha256")
+        and gate.get("git_head") == current_fp.get("git_head")
+        and gate.get("review_bundle_sha256") == bundle_sha
         and review_ready
         and gate.get("review_sha256") == review_sha
     )
