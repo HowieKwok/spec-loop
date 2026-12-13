@@ -102,6 +102,89 @@ def _label(value):
     )
 
 
+TREE_SUMMARY_LIMIT = 64 * 1024
+
+
+def _cell(value):
+    """表格/行内字段转义，避免伪造表格行或标题。"""
+    text = str(value).replace("`", "ˋ")
+    text = re.sub(r"[\r\n  ]+", " ", text)
+    # splitlines 覆盖 \r\n、\n、\r 与 U+2028/U+2029。
+    text = " ".join(text.splitlines())
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _as_list(value):
+    return value if isinstance(value, list) else []
+
+
+def _tree_summary(tree, audit):
+    """树任务的节点摘要与 audit 结果；不占 diff/未跟踪/上下文预算。"""
+    lines = ["## 任务树\n\n"]
+    lines.append("| id | parent | status | covers | allowed_paths | attempts | evidence |\n")
+    lines.append("|---|---|---|---|---|---|---|\n")
+    for node in _as_list(tree.get("nodes")):
+        if not isinstance(node, dict):
+            continue
+        lines.append(
+            "| %s | %s | %s | %s | %s | %s | %s |\n"
+            % (
+                _cell(node.get("id", "")),
+                _cell(node.get("parent") or ""),
+                _cell(node.get("status", "")),
+                _cell(", ".join(str(x) for x in _as_list(node.get("covers")))),
+                _cell(", ".join(str(x) for x in _as_list(node.get("allowed_paths")))),
+                _cell(node.get("attempts", 0)),
+                _cell(", ".join(str(x) for x in _as_list(node.get("evidence_ids")))),
+            )
+        )
+    queue = [
+        item for item in _as_list(tree.get("dispatch_queue")) if isinstance(item, dict)
+    ]
+    if queue:
+        lines.append("\n派发队列：\n\n")
+        for item in queue:
+            lines.append(
+                "- %s status=%s agent=%s claimed_at=%s finished_at=%s\n"
+                % (
+                    _cell(item.get("node_id", "")),
+                    _cell(item.get("status", "")),
+                    _cell(item.get("agent_id") or ""),
+                    _cell(item.get("claimed_at", "")),
+                    _cell(item.get("finished_at", "")),
+                )
+            )
+    if isinstance(audit, dict):
+        semantic = audit.get("semantic")
+        semantic_result = semantic.get("result") if isinstance(semantic, dict) else None
+        semantic_stale = semantic.get("stale") if isinstance(semantic, dict) else None
+        current_sha = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
+        recorded_sha = audit.get("tree_sha256")
+        lines.append(
+            "\n审计：result=%s tree_sha256=%s current_sha256=%s stale=%s semantic=%s semantic_stale=%s\n"
+            % (
+                audit.get("result") or "",
+                recorded_sha or "",
+                current_sha,
+                recorded_sha != current_sha,
+                semantic_result or "",
+                semantic_stale if semantic_stale is not None else "",
+            )
+        )
+        findings = audit.get("findings")
+        if isinstance(findings, list) and findings:
+            lines.append(
+                "findings: %s\n" % _cell("; ".join(str(x) for x in findings))
+            )
+    lines.append("\n")
+    text = "".join(lines)
+    if len(text.encode("utf-8")) > TREE_SUMMARY_LIMIT:
+        raise BundleError(
+            "tree summary exceeds %d bytes; reduce node fields" % TREE_SUMMARY_LIMIT
+        )
+    return text
+
+
 def _context_files(root, paths, entries):
     changed = {os.path.normcase(entry["path"]) for entry in entries}
     root_real = Path(root).resolve()
@@ -275,6 +358,15 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
         requirement_body = requirement_text.rstrip("\n")
         contract_body = json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True)
         evidence_body = evidence.bundle_text(root)
+        tree_value = state.read_json(root, state.TREE)
+        audit_value = state.read_json(root, state.AUDIT)
+        tree_body = ""
+        if (
+            mode.get("kind") == "tree"
+            and isinstance(tree_value, dict)
+            and tree_value.get("task_id") == mode.get("task_id")
+        ):
+            tree_body = _tree_summary(tree_value, audit_value)
         parts = [
             "# Review Bundle\n\n## 需求\n\n",
             _fence(requirement_body),
@@ -288,7 +380,9 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             contract_body,
             "\n",
             _fence(contract_body),
-            "\n\n## 变更文件\n\n",
+            "\n\n",
+            tree_body,
+            "## 变更文件\n\n",
             changed_list or "(none)",
             "\n\n## git diff HEAD\n\n",
             _fence(diff),

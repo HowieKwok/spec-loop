@@ -37,4 +37,4 @@ file:line | 场景 | 后果 | 修复建议 | blocker|major|minor
 AUDIT: PASS|FAIL
 ```
 
-有 blocker 或验收未覆盖时只能 FAIL。节点 `covers` 为空或节点 `allowed_paths` 越出契约时按 blocker 记录并判 FAIL。不要改写树文件或状态。
+有 blocker 或验收未覆盖时只能 FAIL。存在 pending/running 节点、节点 `covers` 为空或节点 `allowed_paths` 越出契约时按 blocker 记录并判 FAIL。不要改写树文件或状态。

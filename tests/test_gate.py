@@ -307,6 +307,21 @@ class GateTest(unittest.TestCase):
             _, _, fp = setup_task(root, kind="tree")
             tree_mod.init(root, tree_payload(), session_id="s")
             audit = tree_mod.audit(root, session_id="s")
+            self.assertEqual(audit["result"], "fail")
+            result = run_gate(root, fp)
+            self.assertEqual(checks(result)["tree"]["status"], "fail")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = setup_task(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            tree = state.read_json(root, state.TREE)
+            for index, node in enumerate(tree["nodes"]):
+                node["status"] = "done"
+                node["evidence_ids"] = ["e%d" % (index + 1)]
+                append_evidence(root, id="e%d" % (index + 1))
+            state.store(root).write(state.TREE, tree)
+            audit = tree_mod.audit(root, session_id="s")
             self.assertEqual(audit["result"], "pass", audit)
             result = run_gate(root, fp)
             self.assertEqual(checks(result)["tree"]["status"], "pass", result)

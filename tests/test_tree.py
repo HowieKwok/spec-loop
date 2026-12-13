@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -172,7 +173,7 @@ class TreeTest(unittest.TestCase):
             setup_task(root, kind="tree")
             done = [
                 node("n1", covers=("A1",), status="done"),
-                node("n2", covers=("A2",)),
+                node("n2", covers=("A2",), status="done"),
             ]
             tree_mod.init(root, payload(nodes=done), session_id="s")
             audit = tree_mod.audit(root, session_id="s")
@@ -180,8 +181,10 @@ class TreeTest(unittest.TestCase):
             self.assertTrue(any("evidence" in f.lower() for f in audit["findings"]), audit)
 
             append_evidence(root, id="e1")
+            append_evidence(root, id="e2")
             tree = state.read_json(root, state.TREE)
             tree["nodes"][0]["evidence_ids"] = ["e1"]
+            tree["nodes"][1]["evidence_ids"] = ["e2"]
             state.store(root).write(state.TREE, tree)
             audit = tree_mod.audit(root, session_id="s")
             self.assertEqual(audit["result"], "pass", audit)
@@ -229,6 +232,61 @@ class TreeTest(unittest.TestCase):
             state.store(root).write(state.TREE, tree)
             audit = tree_mod.audit(root, session_id="s")
             self.assertEqual(audit["result"], "pass", audit)
+
+    def test_reclaim_clears_finished_at_and_syncs_empty_agent_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree_mod.claim(root, "w1")
+            tree_mod.finish(root, "w1", "done")
+            tree = state.read_json(root, state.TREE)
+            tree["dispatch_queue"].append(
+                {"node_id": "n1", "status": "pending", "agent_id": ""}
+            )
+            tree["dispatch_queue"].append(
+                {"node_id": "n1", "status": "pending", "agent_id": "other"}
+            )
+            state.store(root).write(state.TREE, tree)
+            tree_mod.claim(root, "w1")
+            tree = state.read_json(root, state.TREE)
+            entries = [
+                item
+                for item in tree["dispatch_queue"]
+                if item.get("node_id") == "n1"
+            ]
+            bound = next(item for item in entries if item.get("agent_id") == "w1")
+            self.assertNotIn("finished_at", bound)
+            self.assertEqual(bound["status"], "running")
+            tree_mod.finish(root, "w1", "done")
+            tree = state.read_json(root, state.TREE)
+            by_agent = {
+                item.get("agent_id"): item
+                for item in tree["dispatch_queue"]
+                if item.get("node_id") == "n1"
+            }
+            self.assertEqual(by_agent["w1"]["status"], "done")
+            self.assertEqual(by_agent[""]["status"], "done")
+            self.assertEqual(by_agent["other"]["status"], "pending")
+
+    def test_reclaim_drops_evidence_before_new_claim(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree_mod.claim(root, "w1")
+            tree_mod.finish(root, "w1", "done")
+            append_evidence(
+                root,
+                id="old",
+                node_id="n1",
+                timestamp=time.time() - 100,
+            )
+            tree_mod.claim(root, "w1")
+            append_evidence(root, id="new", node_id="n1")
+            tree_mod.finish(root, "w1", "done")
+            tree = state.read_json(root, state.TREE)
+            self.assertEqual(tree["nodes"][0]["evidence_ids"], ["new"])
 
     def test_audit_hash_and_close(self):
         with tempfile.TemporaryDirectory() as d:
@@ -301,6 +359,39 @@ class TreeTest(unittest.TestCase):
             result = tree_mod.close(root, session_id="s")
             self.assertFalse((pathlib.Path(result["archived"]) / "gate.json").exists())
 
+    def test_close_copy_failure_keeps_tree_and_kind(self):
+        for fail_after in (0, 1, 2, 3):
+            with self.subTest(fail_after=fail_after):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    setup_task(root, kind="tree")
+                    tree_mod.init(root, payload(), session_id="s")
+                    state.store(root).write(state.GATE, {"result": "pass"})
+                    state.store(root).write(state.AUDIT, {"result": "pass"})
+                    state.store(root).write(
+                        state.AUDIT_BINDING, {"agent_id": "a", "tree_sha256": "x"}
+                    )
+                    calls = {"n": 0}
+
+                    def flaky(*_args, **_kwargs):
+                        if calls["n"] == fail_after:
+                            raise OSError("boom")
+                        calls["n"] += 1
+                        return None
+
+                    with mock.patch.object(
+                        tree_mod.shutil, "copy2", side_effect=flaky
+                    ):
+                        with self.assertRaises(OSError):
+                            tree_mod.close(root, session_id="s")
+                    self.assertTrue((state_dir(root) / "tree.json").is_file())
+                    self.assertEqual(state.read_mode(root)["kind"], "tree")
+                    result = tree_mod.close(root, session_id="s")
+                    self.assertTrue(result["closed"])
+                    self.assertTrue(
+                        (pathlib.Path(result["archived"]) / "gate.json").is_file()
+                    )
+
     def test_tree_cli_status_and_audit_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -310,8 +401,8 @@ class TreeTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(json.loads(out)["nodes"], 2)
             code, out, err = cli_call(root, ["tree", "audit", "--json"])
-            self.assertEqual(code, 0, err)
-            self.assertEqual(json.loads(out)["result"], "pass")
+            self.assertEqual(code, 1, err)
+            self.assertEqual(json.loads(out)["result"], "fail")
 
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

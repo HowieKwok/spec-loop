@@ -18,7 +18,7 @@
 
 尚未完成：
 
-- tree 的并行派发与 ownership 仍属 best-effort；bundle 尚未拼入节点摘要与验收覆盖。
+- tree 的并行派发与 ownership 仍属 best-effort；bundle 已拼入节点摘要与 covers 覆盖。
 - 不要在生产项目依赖当前版本。
 
 ## 目标流程

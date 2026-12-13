@@ -1,5 +1,6 @@
 """P2b1 审查包：内容、上限、review pending。"""
 
+import hashlib
 import json
 import os
 import pathlib
@@ -94,11 +95,157 @@ class BundleTest(unittest.TestCase):
             self.assertIn("diff --git", text)
             self.assertIn("note.txt", text)
             self.assertIn("pytest", text)
+            self.assertNotIn("## 任务树", text)
             review = json.loads((state.state_dir(root) / "review.json").read_text(encoding="utf-8"))
             self.assertEqual(review["status"], "pending")
             self.assertEqual(review["round"], 1)
             self.assertEqual(review["context_round"], 0)
             self.assertEqual(review["bundle_sha256"], result["bundle_sha256"])
+
+    def test_tree_bundle_includes_node_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            tree = {
+                "schema_version": 1,
+                "task_id": mode["task_id"],
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "parent": None,
+                        "covers": ["A1"],
+                        "allowed_paths": ["a.py"],
+                        "status": "done",
+                        "attempts": 1,
+                        "evidence_ids": ["e1"],
+                    }
+                ],
+                "edges": [],
+                "dispatch_queue": [
+                    {
+                        "node_id": "n1",
+                        "status": "done",
+                        "agent_id": "w1",
+                        "claimed_at": 1.0,
+                        "finished_at": 2.0,
+                    }
+                ],
+                "batch_baseline": {},
+                "revision": 1,
+                "updated_at": 1.0,
+            }
+            state.store(root).write(state.TREE, tree)
+            state.store(root).write(
+                state.AUDIT,
+                {
+                    "result": "pass",
+                    "tree_sha256": "x",
+                    "semantic": {"result": "PASS"},
+                },
+            )
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("## 任务树", text)
+            self.assertIn("n1", text)
+            self.assertIn("A1", text)
+            self.assertIn("a.py", text)
+            self.assertIn("done", text)
+            self.assertIn("semantic=PASS", text)
+
+    def test_tree_summary_escapes_cells_and_marks_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            tree = {
+                "schema_version": 1,
+                "task_id": mode["task_id"],
+                "nodes": [
+                    {
+                        "id": "n|1\nb\\c",
+                        "parent": None,
+                        "covers": ["A1"],
+                        "allowed_paths": ["a.py"],
+                        "status": "done",
+                        "attempts": 2,
+                        "evidence_ids": ["e1"],
+                    }
+                ],
+                "edges": [],
+                "dispatch_queue": [],
+                "batch_baseline": {},
+                "revision": 1,
+                "updated_at": 1.0,
+            }
+            state.store(root).write(state.TREE, tree)
+            state.store(root).write(
+                state.AUDIT,
+                {
+                    "result": "pass",
+                    "tree_sha256": "stale",
+                    "semantic": {"result": "PASS", "stale": True},
+                },
+            )
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("n\\|1 b\\\\c", text)
+            current = hashlib.sha256(
+                state.canonical(tree).encode("utf-8")
+            ).hexdigest()
+            self.assertIn("current_sha256=%s" % current, text)
+            self.assertIn(" stale=True semantic=", text)
+            self.assertIn("| 2 | e1 |", text)
+
+    def test_tree_without_tree_json_has_no_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertNotIn("## 任务树", text)
+
+    def test_tree_summary_bad_lists_degrade(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            state.store(root).write(
+                state.TREE,
+                {
+                    "schema_version": 1,
+                    "task_id": mode["task_id"],
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "covers": "A1",
+                            "allowed_paths": "a.py",
+                            "status": "done",
+                            "evidence_ids": "e1",
+                        }
+                    ],
+                    "edges": [],
+                    "dispatch_queue": "bad",
+                    "batch_baseline": {},
+                },
+            )
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("## 任务树", text)
+            self.assertIn("n1", text)
 
     def test_diff_limit_rejects(self):
         with tempfile.TemporaryDirectory() as d:

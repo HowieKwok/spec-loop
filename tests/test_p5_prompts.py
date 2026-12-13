@@ -59,9 +59,11 @@ class CommandTest(unittest.TestCase):
             "status=running",
             "claimed_at",
             "~/.claude/spec-loop/errors.log",
-            "gate 不校验节点终态",
+            "与 gate 会拦截非终态节点",
+            "bundle 已拼入节点摘要",
             "重跑 `$SL tree audit`",
-            "语义审计在全部节点完成后执行",
+            "草案阶段不跑 `tree audit`",
+            "全部节点完成后再按第 5 节重跑 audit",
         ):
             self.assertIn(needle, body)
         self.assertRegex(body, r"(?m)^NODE_STATUS: done\|blocked\|failed$")
@@ -108,6 +110,7 @@ class AuditorTest(unittest.TestCase):
             "最后一条非空行",
             "必须落在契约 `allowed_paths` 内",
             "每个节点至少有非空 `covers`",
+            "存在 pending/running 节点",
             "按 blocker 记录并判 FAIL",
         ):
             self.assertIn(needle, body)
@@ -122,13 +125,13 @@ class DocsTest(unittest.TestCase):
         self.assertNotIn("task-tree` 命令正文仍是占位", body)
         self.assertIn("tree-worker", body)
         self.assertIn("ownership 仍属 best-effort", body)
-        self.assertIn("bundle 尚未拼入节点摘要与验收覆盖", body)
+        self.assertIn("bundle 已拼入节点摘要", body)
 
     def test_hook_protocol_records_remaining_boundaries(self):
         body = read(ROOT / "plugin/skills/trusted-change/reference/hook-protocol.md")
         self.assertNotIn("完整并行派发、ownership 与语义审计仍未完成", body)
         self.assertIn("ownership 仍属 best-effort", body)
-        self.assertIn("bundle 尚未拼入节点摘要与验收覆盖", body)
+        self.assertIn("bundle 已拼入节点摘要", body)
 
 
 if __name__ == "__main__":

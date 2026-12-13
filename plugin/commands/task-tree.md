@@ -41,7 +41,7 @@ disable-model-invocation: true
 
 1. 首选 `$SL tree init --stdin-json <<'JSON' ... JSON`；草案文件已存在于允许路径时可用 `--file`。先用 `--dry-run` 自检。
 2. 初始化被拒时按 findings 修草案，不要绕过。
-3. `$SL tree audit` 跑确定性审计；FAIL 时修树并重新 init/audit。语义审计在全部节点完成后执行，见第 5 节。
+3. 草案阶段不跑 `tree audit`；全部节点完成后再按第 5 节重跑 audit（要求全部 done）与语义审计。
 
 ## 4. 派发 worker
 
@@ -60,7 +60,7 @@ NODE_STATUS: done|blocked|failed
 
 ## 5. 整树交付
 
-1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。gate 不校验节点终态，必须逐节点读 `tree.json` 确认 `status=done`。
+1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。`tree audit` 与 gate 会拦截非终态节点，但交付前仍要逐节点读 `tree.json` 确认 `status=done`。
 2. 重跑 `$SL tree audit`，让确定性检查与 done 证据对应最终树；再启动 `spec-loop:tree-auditor` 做语义审计。审计者只读，末行 `AUDIT: PASS|FAIL`；FAIL 时修树并重新 audit/复审，不要 `tree close`。
 3. 在 `kind=tree` 时完成 bundle、独立审查、gate 与 report；gate 的 tree 检查要求 audit 的树哈希与当前树一致，report 会读取节点状态。
 4. 全部门禁通过后再 `$SL tree close`；它归档 tree/audit 并把任务 kind 改回 change。
@@ -70,6 +70,6 @@ NODE_STATUS: done|blocked|failed
 
 - 状态只走 CLI；不手写 `tree.json`、`audit.json`、`mode.json`。
 - 节点只改自身 `allowed_paths`，且必须在契约范围内；需要越界时暂停并征求用户。
-- 存在 pending/running/failed/blocked 节点时不得关闭或宣称完成；gate 不拦截节点终态，必须人工核对 `tree.json`。
+- 存在 pending/running/failed/blocked 节点时 `tree audit` 与 gate 会失败；不得关闭或宣称完成，仍需人工核对 `tree.json`。
 - 不 commit、不 push；提交由用户手动完成。
-- 当前 bundle 尚未拼入节点摘要与验收覆盖，必须在给用户的四段交付说明中写明这一盲区。
+- 树任务的 bundle 已拼入节点摘要与 covers；reviewer 仍看不到未变更调用方与运行时行为，交付说明要列出人工核对项。

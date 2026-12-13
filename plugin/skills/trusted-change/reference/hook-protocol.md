@@ -32,6 +32,7 @@
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。
 - `tree close` 归档 tree/audit 与 `gate.json` 快照，保留整树门禁证据；当前 `gate.json` 保持不变。
+- 树任务的 bundle 拼入节点摘要、covers 与 audit 结果，不占 diff/未跟踪/上下文预算。
 
 ## Hook 矩阵
 
@@ -90,4 +91,4 @@
 - 启动器路径与 `HOME` 中的 MSYS `/c/...`、反斜杠 `installPath` 会归一化为 Windows 绝对路径；归一化只影响信任匹配，不改变实际执行的 shell 命令。
 - Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
 - static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
-- tree 的并行派发与 ownership 仍属 best-effort；bundle 尚未拼入节点摘要与验收覆盖；worker/auditor 语义审计正文已实现，但真实并行会话未完整实测。
+- tree 的并行派发与 ownership 仍属 best-effort；bundle 已拼入节点摘要与 covers；worker/auditor 语义审计正文已实现，但真实并行会话未完整实测。

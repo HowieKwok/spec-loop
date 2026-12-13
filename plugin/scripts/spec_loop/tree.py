@@ -382,34 +382,43 @@ def checks(tree, contract_value=None, items=None, include_evidence=True,
     elif items is None:
         add("done_evidence", False, "evidence not loaded")
     else:
-        evidence_map = {
-            item.get("id"): item for item in items if isinstance(item, dict)
-        }
-        done_ok = True
-        done_detail = "done nodes have passing evidence"
-        for node in nodes:
-            if node.get("status") != "done":
-                continue
-            ids = node.get("evidence_ids")
-            if not isinstance(ids, list) or not ids:
-                done_ok = False
-                done_detail = "done node %s has no evidence" % node.get("id")
-                break
-            bad = []
-            for evidence_id in ids:
-                item = evidence_map.get(evidence_id)
-                if item is None:
-                    bad.append("%s missing" % evidence_id)
-                elif item.get("outcome") != "pass":
-                    bad.append("%s outcome=%s" % (evidence_id, item.get("outcome")))
-            if bad:
-                done_ok = False
-                done_detail = "done node %s evidence invalid: %s" % (
-                    node.get("id"),
-                    ", ".join(bad),
-                )
-                break
-        add("done_evidence", done_ok, done_detail)
+        # audit/gate 阶段要求全部节点终态；init/dry-run 不进入这里。
+        pending = [
+            node.get("id") for node in nodes if node.get("status") not in ("done",)
+        ]
+        if pending:
+            add(
+                "done_evidence",
+                False,
+                "non-terminal nodes: %s" % ", ".join(str(x) for x in pending),
+            )
+        else:
+            evidence_map = {
+                item.get("id"): item for item in items if isinstance(item, dict)
+            }
+            done_ok = True
+            done_detail = "done nodes have passing evidence"
+            for node in nodes:
+                ids = node.get("evidence_ids")
+                if not isinstance(ids, list) or not ids:
+                    done_ok = False
+                    done_detail = "done node %s has no evidence" % node.get("id")
+                    break
+                bad = []
+                for evidence_id in ids:
+                    item = evidence_map.get(evidence_id)
+                    if item is None:
+                        bad.append("%s missing" % evidence_id)
+                    elif item.get("outcome") != "pass":
+                        bad.append("%s outcome=%s" % (evidence_id, item.get("outcome")))
+                if bad:
+                    done_ok = False
+                    done_detail = "done node %s evidence invalid: %s" % (
+                        node.get("id"),
+                        ", ".join(bad),
+                    )
+                    break
+            add("done_evidence", done_ok, done_detail)
     return result, findings
 
 
@@ -613,6 +622,9 @@ def claim(root, agent_id):
     if entry is None:
         entry = {"node_id": node["id"]}
         queue.append(entry)
+    for item in queue:
+        if isinstance(item, dict) and item.get("node_id") == node["id"]:
+            item.pop("finished_at", None)
     entry.update({"agent_id": agent_id, "status": "running", "claimed_at": time.time()})
     value["updated_at"] = time.time()
     value["revision"] = int(value.get("revision") or 0) + 1
@@ -632,20 +644,33 @@ def finish(root, agent_id, status):
     node["status"] = status
     # 同步派发队列终态，避免节点 done 后队列仍显示 running。
     queue = value.get("dispatch_queue")
+    claimed_at = None
     if isinstance(queue, list):
         for entry in queue:
             if not isinstance(entry, dict) or entry.get("node_id") != node_id:
                 continue
-            if entry.get("agent_id") not in (None, agent_id):
+            if entry.get("agent_id") and entry.get("agent_id") != agent_id:
                 continue
+            if entry.get("agent_id") == agent_id and isinstance(
+                entry.get("claimed_at"), (int, float)
+            ):
+                claimed_at = entry["claimed_at"]
             entry["status"] = status
             # 重复 SubagentStop 时保留首次完成时间。
             entry.setdefault("finished_at", time.time())
-    evidence_ids = [
-        item.get("id")
-        for item in state.read_evidence(root)
-        if item.get("node_id") == node_id and item.get("id")
-    ]
+    # 只绑定本次认领之后的证据，避免返工节点复用旧 pass 证据。
+    evidence_ids = []
+    for item in state.read_evidence(root):
+        if item.get("node_id") != node_id or not item.get("id"):
+            continue
+        timestamp = item.get("timestamp")
+        if (
+            claimed_at is not None
+            and isinstance(timestamp, (int, float))
+            and timestamp < claimed_at
+        ):
+            continue
+        evidence_ids.append(item["id"])
     node["evidence_ids"] = sorted(set(evidence_ids))
     value["updated_at"] = time.time()
     value["revision"] = int(value.get("revision") or 0) + 1
@@ -720,14 +745,18 @@ def close(root, session_id=None):
         if archive.exists():
             archive = archive.with_name("tree-close-%d" % int(time.time()))
         archive.mkdir(parents=True, exist_ok=True)
-        # 先复制 gate 快照，再移动破坏性文件；复制失败时保持原状态可重试。
+        # 先复制全部快照，成功后再删除原文件；任一步失败都保持原状态可重试。
         gate_source = Path(state.state_dir(root)) / state.GATE
         if gate_source.is_file():
             shutil.copy2(str(gate_source), str(archive / state.GATE))
+        sources = {}
         for name in (state.TREE, state.AUDIT, state.AUDIT_BINDING):
             source = Path(state.state_dir(root)) / name
             if source.exists():
-                shutil.move(str(source), str(archive / name))
+                shutil.copy2(str(source), str(archive / name))
+                sources[name] = source
+        for source in sources.values():
+            source.unlink()
         mode["kind"] = "change"
         state.write_mode(root, mode)
     return {"closed": True, "kind": "change", "archived": str(archive)}
