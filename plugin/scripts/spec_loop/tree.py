@@ -559,6 +559,7 @@ def status(root):
         "status": counts,
         "audit_result": audit.get("result"),
         "audit_stale": bool(tree_hash and audit and checks_sha != tree_hash),
+        "blocked": dependency_blockers(tree),
     }
 
 
@@ -580,6 +581,50 @@ def binding_node(tree, agent_id):
     return None
 
 
+def _dependencies_done(tree, node_id):
+    """入边源节点必须全部 done 才可认领。"""
+    by_id = {
+        item.get("id"): item
+        for item in (tree or {}).get("nodes") or []
+        if isinstance(item, dict)
+    }
+    for edge in (tree or {}).get("edges") or []:
+        if not isinstance(edge, dict):
+            return False
+        if edge.get("to") != node_id:
+            continue
+        source = by_id.get(edge.get("from"))
+        if not source or source.get("status") != "done":
+            return False
+    return True
+
+
+def dependency_blockers(tree):
+    """列出因依赖未满足而无法认领的 pending 节点及阻塞源。"""
+    nodes = {
+        item.get("id"): item
+        for item in (tree or {}).get("nodes") or []
+        if isinstance(item, dict)
+    }
+    blocked = []
+    for node in nodes.values():
+        if node.get("status") != "pending":
+            continue
+        waiting = []
+        for edge in (tree or {}).get("edges") or []:
+            if not isinstance(edge, dict):
+                waiting.append("<invalid edge>")
+                continue
+            if edge.get("to") != node.get("id"):
+                continue
+            source = nodes.get(edge.get("from"))
+            if not source or source.get("status") != "done":
+                waiting.append(edge.get("from"))
+        if waiting:
+            blocked.append({"id": node.get("id"), "waiting_for": waiting})
+    return sorted(blocked, key=lambda item: item.get("id") or "")
+
+
 def first_pending(tree, agent_id=None):
     if agent_id:
         bound = binding_node(tree, agent_id)
@@ -594,10 +639,18 @@ def first_pending(tree, agent_id=None):
             and not item.get("agent_id")
         ):
             node = node_by_id(tree, item["node_id"])
-            if node and node.get("status") == "pending":
+            if (
+                node
+                and node.get("status") == "pending"
+                and _dependencies_done(tree, node.get("id"))
+            ):
                 return node
     for node in (tree or {}).get("nodes") or []:
-        if isinstance(node, dict) and node.get("status") == "pending":
+        if (
+            isinstance(node, dict)
+            and node.get("status") == "pending"
+            and _dependencies_done(tree, node.get("id"))
+        ):
             return node
     return None
 
@@ -707,7 +760,7 @@ def merge_audit(root, agent_id, result, message):
     stale = expected is None or expected != current
     if stale:
         result = "FAIL"
-        message = "%s (no audit baseline or tree changed during audit)" % (
+        message = "[no audit baseline or tree changed during audit] %s" % (
             message or "AUDIT"
         )
     audit["schema_version"] = 1

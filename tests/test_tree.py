@@ -364,6 +364,102 @@ class TreeTest(unittest.TestCase):
             with self.assertRaises(tree_mod.TreeError):
                 tree_mod.init(root, payload(nodes=nodes), session_id="s")
 
+    def test_claim_respects_edge_dependencies(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [
+                node("n1", covers=("A1",)),
+                node("n2", covers=("A2",)),
+                node("n3", covers=("A1",)),
+            ]
+            tree_mod.init(
+                root,
+                payload(
+                    nodes=nodes,
+                    edges=[
+                        {"from": "n1", "to": "n3"},
+                        {"from": "n2", "to": "n3"},
+                    ],
+                ),
+                session_id="s",
+            )
+            self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+            self.assertEqual(tree_mod.claim(root, "w2")["id"], "n2")
+            self.assertIsNone(tree_mod.claim(root, "w3"))
+            self.assertEqual(
+                tree_mod.status(root)["blocked"],
+                [{"id": "n3", "waiting_for": ["n1", "n2"]}],
+            )
+            tree_mod.finish(root, "w1", "done")
+            self.assertIsNone(tree_mod.claim(root, "w3"))
+            self.assertEqual(
+                tree_mod.status(root)["blocked"],
+                [{"id": "n3", "waiting_for": ["n2"]}],
+            )
+            tree_mod.finish(root, "w2", "done")
+            self.assertEqual(tree_mod.claim(root, "w3")["id"], "n3")
+
+    def test_blocked_source_keeps_downstream_unclaimed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [
+                node("n1", covers=("A1",)),
+                node("n2", covers=("A2",)),
+                node("n3", covers=("A1",)),
+            ]
+            tree_mod.init(
+                root,
+                payload(
+                    nodes=nodes,
+                    edges=[
+                        {"from": "n1", "to": "n3"},
+                        {"from": "n2", "to": "n3"},
+                    ],
+                ),
+                session_id="s",
+            )
+            tree_mod.claim(root, "w1")
+            tree_mod.finish(root, "w1", "blocked")
+            tree_mod.claim(root, "w2")
+            tree_mod.finish(root, "w2", "done")
+            self.assertIsNone(tree_mod.claim(root, "w3"))
+            self.assertEqual(
+                tree_mod.status(root)["blocked"],
+                [{"id": "n3", "waiting_for": ["n1"]}],
+            )
+
+    def test_claim_skips_blocked_queue_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            nodes = [node("n1", covers=("A1",)), node("n2", covers=("A2",))]
+            tree_mod.init(
+                root,
+                payload(nodes=nodes, edges=[{"from": "n1", "to": "n2"}]),
+                session_id="s",
+            )
+            tree = state.read_json(root, state.TREE)
+            tree["dispatch_queue"] = [
+                {"node_id": "n2", "status": "pending"},
+                {"node_id": "n1", "status": "pending"},
+            ]
+            state.store(root).write(state.TREE, tree)
+            self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+            self.assertEqual(tree_mod.claim(root, "w1")["id"], "n1")
+
+    def test_merge_audit_long_message_keeps_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            merged = tree_mod.merge_audit(root, "a1", "PASS", "X" * 500)
+            self.assertTrue(
+                merged["semantic"]["message"].startswith("[no audit baseline")
+            )
+            self.assertLessEqual(len(merged["semantic"]["message"]), 400)
+
     def test_reclaim_clears_finished_at_and_syncs_empty_agent_entry(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
@@ -452,6 +548,9 @@ class TreeTest(unittest.TestCase):
             self.assertEqual(merged["result"], "fail")
             self.assertTrue(
                 any("no audit baseline" in item for item in merged["findings"])
+            )
+            self.assertTrue(
+                merged["semantic"]["message"].startswith("[no audit baseline")
             )
             self.assertTrue(tree_mod.status(root)["audit_stale"])
 

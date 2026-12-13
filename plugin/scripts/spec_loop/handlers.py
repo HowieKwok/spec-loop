@@ -491,6 +491,18 @@ def _subagent_start(payload, env):
             return {}
         node = tree.first_pending(value, agent_id) if timeout else tree.claim(root, agent_id)
         if not node:
+            blocked = tree.dependency_blockers(value)
+            if blocked:
+                detail = "；".join(
+                    "%s 等待 %s"
+                    % (item["id"], ", ".join(item["waiting_for"]))
+                    for item in blocked[:5]
+                )
+                return _context(
+                    "SubagentStart",
+                    "spec-loop：无待派发节点；被依赖阻塞：%s。检查 blocked/failed 源节点或升级。"
+                    % detail,
+                )
             return _context("SubagentStart", "spec-loop：无待派发节点。")
         text = "节点 %s；allowed_paths=%s；末行 NODE_STATUS: done|blocked|failed。" % (
             node.get("id"),

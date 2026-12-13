@@ -232,6 +232,62 @@ class SubagentStartHandlerTest(unittest.TestCase):
                 any(item.get("agent_id") == "w1" for item in value["dispatch_queue"])
             )
 
+    def test_worker_start_reports_dependency_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(
+                root,
+                {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "parent": None,
+                            "covers": ["A1", "A2"],
+                            "allowed_paths": ["plugin/n1/**"],
+                        },
+                        {
+                            "id": "n2",
+                            "parent": None,
+                            "covers": ["A1"],
+                            "allowed_paths": ["plugin/n2/**"],
+                        },
+                    ],
+                    "edges": [{"from": "n1", "to": "n2"}],
+                },
+                session_id="s",
+            )
+            handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStop",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                    last_assistant_message="NODE_STATUS: blocked",
+                ),
+                env(root),
+            )
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w2",
+                    agent_type="spec-loop:tree-worker",
+                ),
+                env(root),
+            )
+            self.assertIn("被依赖阻塞", context_text(out))
+            self.assertIn("n2", context_text(out))
+
     def test_auditor_context_has_tree_path(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

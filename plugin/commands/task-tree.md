@@ -45,7 +45,7 @@ disable-model-invocation: true
 
 ## 4. 派发 worker
 
-- 按 `dispatch_queue` 顺序并行启动 `spec-loop:tree-worker`；非锁超时时 SubagentStart 会自动认领 pending 节点并注入节点与 `allowed_paths`。
+- 按 `dispatch_queue` 顺序并行启动 `spec-loop:tree-worker`；非锁超时时 SubagentStart 会自动认领 pending 节点并注入节点与 `allowed_paths`。CLI 只认领 edges 入边源节点全部 done 的节点；依赖未完成时返回“无待派发节点”。
 - 每批 worker 启动后、下一批派发前，只读 `tree.json` 的 `dispatch_queue`，核对刚派发节点已变为 `status=running` 且 `agent_id`、`claimed_at` 非空；最后一批派发后也要核对。节点仍是 pending 或没有绑定时，说明认领失败，停止后续派发并人工处理。
 - 检查 `~/.claude/spec-loop/errors.log` 在本次派发时间段内是否新增 `LOCK_TIMEOUT`；只看新增记录，不要被历史或其他项目的记录误判。
 - 不要手工改树状态或给 worker 指定越界路径。
@@ -56,7 +56,7 @@ disable-model-invocation: true
 NODE_STATUS: done|blocked|failed
 ```
 
-- `blocked`/`failed` 节点先查明原因，再决定重试、改树或升级给用户；不要静默跳过。
+- `blocked`/`failed` 源节点会让下游无法认领；先读 `tree status` 的 `blocked` 列表，按原因重试、改树或升级，不要死等。
 
 ## 5. 整树交付
 

@@ -33,6 +33,7 @@
 - 错误日志在用户级目录，不写项目内。
 - `tree close` 归档 tree/audit 与 `gate.json` 快照；复制或删除快照中途失败时回滚并保持可重试；回滚也失败时抛错并提示从归档手工恢复；当前 `gate.json` 保持不变。
 - 树任务的 bundle 拼入节点摘要、covers 与 audit 结果，不占 diff/未跟踪/上下文预算。
+- `tree.claim` 只选择 edges 入边源节点全部 done 的 pending 节点；依赖未完成时 SubagentStart 返回“无待派发节点”，并列出 `tree status` 的 `blocked` 节点与阻塞源。源 blocked/failed 时下游不会认领。
 
 ## Hook 矩阵
 

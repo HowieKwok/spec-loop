@@ -309,6 +309,43 @@ class BundleTest(unittest.TestCase):
             text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
             self.assertIn("stale=True", text)
 
+    def test_tree_summary_stale_when_only_checks_old(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            mode = setup(root)
+            mode["kind"] = "tree"
+            state.write_mode(root, mode)
+            tree = {
+                "schema_version": 1,
+                "task_id": mode["task_id"],
+                "nodes": [],
+                "edges": [],
+                "dispatch_queue": [],
+                "batch_baseline": {},
+            }
+            state.store(root).write(state.TREE, tree)
+            current = hashlib.sha256(
+                state.canonical(tree).encode("utf-8")
+            ).hexdigest()
+            state.store(root).write(
+                state.AUDIT,
+                {
+                    "result": "pass",
+                    "tree_sha256": current,
+                    "checks_tree_sha256": "old",
+                    "semantic": {
+                        "result": "PASS",
+                        "tree_sha256": current,
+                        "stale": False,
+                    },
+                },
+            )
+            p1, p2 = self.fake_git()
+            with p1, p2:
+                result = bundle.build(root)
+            text = pathlib.Path(result["bundle"]).read_text(encoding="utf-8")
+            self.assertIn("stale=True", text)
+
     def test_tree_without_tree_json_has_no_section(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
