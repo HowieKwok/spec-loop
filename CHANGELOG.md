@@ -14,6 +14,8 @@
 - `trusted-change` CLI 回退链增加安装缓存与 `installed_plugins.json` 兜底；`CLAUDE_PLUGIN_ROOT` 不可用时不再直接停机。
 - PreToolUse shell 守卫把 `contract init --stdin-json` heredoc 中的 `forbidden_paths` 字面量误判为命令文本；现只豁免主会话单条受控 CLI 调用，且只接受单引号定界符 `<<'JSON'`；启动器路径需落在项目、插件根、缓存或安装清单内；未加引号/双引号定界符、尾随拼接、重定向、注释或引号内伪 heredoc 仍拒绝。
 - 修正 Hook 协议中 `source=clear` 与锁超时的歧义：clear 锁超时返回 `{}`、不改状态；锁超时活跃上下文仅适用于非 clear。
+- Windows Git Bash 的 `HOME=/c/...` 与反斜杠 `installPath` 在技能回退与守卫信任集中归一化，避免合法 CLI heredoc 被 fail-closed 拒绝。
+- 无 GNU `sort -V` 时按版本数字元组选择最新缓存，避免字典序把 `0.9.0` 排在 `0.10.0` 之后。
 
 ### Tests
 
@@ -21,6 +23,7 @@
 - CLI 回退链新增可执行测试：缓存多版本、`CLAUDE_CONFIG_DIR` 缓存、`installed_plugins.json` 的 `installPath` 与缺键回落，并实际启动选中的启动器。
 - 锁超时用例区分活跃上下文与接管提示，并断言 `revision`/`updated_at` 未变。
 - 补齐 `forbidden_paths` 编辑与相对路径 shell 写入的负向用例。
+- 新增 MSYS `HOME=/c/...`、反斜杠 `installPath` 与无 `sort -V` 的回归用例。
 
 ## 0.1.0 — 2026-12-12
 

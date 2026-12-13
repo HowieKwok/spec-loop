@@ -23,6 +23,15 @@ def read(path):
     return path.read_text(encoding="utf-8")
 
 
+def msys_path(path):
+    """把 Windows 盘符路径转成 Git Bash 的 /c/... 形式；非盘符原样返回。"""
+    text = pathlib.Path(path).as_posix()
+    match = re.match(r"^([A-Za-z]):/(.*)$", text)
+    if match:
+        return "/%s/%s" % (match.group(1).lower(), match.group(2))
+    return text
+
+
 def frontmatter(path):
     """解析简单 frontmatter，避免为测试引入 YAML 依赖。"""
     text = read(path)
@@ -111,7 +120,7 @@ class SkillTest(unittest.TestCase):
         # 追加实际执行，验证选中的启动器可运行，而不只打印字符串。
         return match.group(1) + "\nprintf '%s\\n' \"$SL\"\n$SL probe\n"
 
-    def skill_env(self, home):
+    def skill_env(self, home, python_name="python"):
         """隔离 PATH 与 HOME，确保命中缓存/清单分支而不是本机 CLI。"""
         bin_dir = home / "bin"
         bin_dir.mkdir(exist_ok=True)
@@ -123,7 +132,7 @@ class SkillTest(unittest.TestCase):
         python = shutil.which("python") or shutil.which("python3")
         if not python:
             self.skipTest("缺少 python")
-        wrapper = bin_dir / "python"
+        wrapper = bin_dir / python_name
         wrapper.write_text(
             '#!/bin/sh\nexec "%s" "$@"\n' % python.replace("\\", "/"),
             encoding="utf-8",
@@ -233,6 +242,77 @@ class SkillTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("0.3.0/scripts/spec-loop", proc.stdout)
             self.assertIn("LAUNCHED", proc.stdout)
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_uses_msys_home_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = pathlib.Path(d)
+            install = home / "PluginCache" / "spec-loop"
+            scripts = install / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text(
+                "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+            )
+            plugins = home / ".claude" / "plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "installed_plugins.json").write_text(
+                json.dumps(
+                    {
+                        "plugins": {
+                            "spec-loop@spec-loop": [
+                                {"installPath": str(install)}
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            environment = self.skill_env(home)
+            environment["HOME"] = msys_path(home)
+            proc = self.run_skill(environment)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("PluginCache/spec-loop/scripts/spec-loop", proc.stdout)
+            self.assertIn("LAUNCHED", proc.stdout)
+
+    @unittest.skipUnless(shutil.which("sh"), "sh not available")
+    def test_cli_fallback_version_sort_without_v(self):
+        for python_name in ("python", "python3"):
+            with self.subTest(python=python_name):
+                with tempfile.TemporaryDirectory() as d:
+                    home = pathlib.Path(d)
+                    for version in ("0.9.0", "0.10.0"):
+                        target = (
+                            home
+                            / ".claude"
+                            / "plugins"
+                            / "cache"
+                            / "spec-loop"
+                            / "spec-loop"
+                            / version
+                            / "scripts"
+                        )
+                        target.mkdir(parents=True)
+                        (target / "spec-loop").write_text(
+                            "#!/bin/sh\necho LAUNCHED\n", encoding="utf-8"
+                        )
+                    environment = self.skill_env(home, python_name=python_name)
+                    # 模拟没有 GNU sort -V、且回退是字典序的平台。
+                    wrapper = home / "bin" / "sort"
+                    wrapper.write_text(
+                        "#!/bin/sh\n"
+                        'for a in "$@"; do if [ "$a" = "-V" ]; then exit 1; fi; done\n'
+                        "py=python3\n"
+                        "command -v python3 >/dev/null 2>&1 || py=python\n"
+                        "exec \"$py\" -c 'import sys; "
+                        'print("\\n".join(sorted(sys.stdin.read().splitlines())))'
+                        "'\n",
+                        encoding="utf-8",
+                    )
+                    wrapper.chmod(0o755)
+                    proc = self.run_skill(environment)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("0.10.0/scripts/spec-loop", proc.stdout)
+                    self.assertIn("LAUNCHED", proc.stdout)
 
     def test_reference_key_content(self):
         review = read(REF_DIR / "review-bundle.md")

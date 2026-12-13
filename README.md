@@ -91,6 +91,8 @@ Hook 命令统一为 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/spec-loop-hook"`；无 m
 - `CLAUDE_PLUGIN_ROOT` 在技能/命令的 Bash 中不保证存在；`trusted-change` 会回退到安装缓存与 `installed_plugins.json`。
 - `contract init --stdin-json` 的 heredoc 正文可能包含 `forbidden_paths` 字面量；只有 `<<'JSON'` 单引号定界符的正文不是 shell 命令。豁免只覆盖主会话单条受控 CLI 调用，且启动器路径需可核验。PATH 上的 `spec-loop` 无法核验归属，仍属 best-effort 边界。
 - 启动器路径含空格时，直接 `sh "<路径>"` 调用；不要依赖未加引号的 `$SL` 展开。
+- Git Bash 的 `HOME=/c/...` 与反斜杠 `installPath` 会在技能回退与守卫信任集中归一化为 Windows 绝对路径。
+- 无 GNU `sort -V` 时按版本数字元组选择最新缓存；只有 Python 不可用时才退回普通 `sort`。
 - 状态文件可被同权限进程改写；信任模型是约束诚实代理，不是对抗恶意代理。
 - `PostToolUseFailure` 的 payload 通常只有错误文本，没有完整 stdout/stderr；完整输出日志只在 `PostToolUse` 可用。
 - Windows 上的 `0700/0600` 是尽力而为，不承诺 ACL。
@@ -117,7 +119,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 280 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
+当前 285 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
 
 ## 范围边界
 

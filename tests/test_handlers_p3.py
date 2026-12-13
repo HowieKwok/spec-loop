@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -23,6 +25,15 @@ from p3_support import (  # noqa: E402
     make_active,
 )
 from spec_loop import handlers, review, state, tree as tree_mod  # noqa: E402
+
+
+def msys_path(path):
+    """把 Windows 盘符路径转成 Git Bash 的 /c/... 形式；非盘符原样返回。"""
+    text = pathlib.Path(path).as_posix()
+    match = re.match(r"^([A-Za-z]):/(.*)$", text)
+    if match:
+        return "/%s/%s" % (match.group(1).lower(), match.group(2))
+    return text
 
 
 def tree_payload():
@@ -604,6 +615,121 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 tool_input={"command": command},
             )
             self.assertEqual(handlers.handle(payload, config_env), {})
+
+    def test_controlled_cli_accepts_msys_home_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            scripts = root / "plugin" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\n", encoding="utf-8")
+            home = root / "home"
+            cache_scripts = (
+                home
+                / ".claude"
+                / "plugins"
+                / "cache"
+                / "spec-loop"
+                / "spec-loop"
+                / "0.1.0"
+                / "scripts"
+            )
+            cache_scripts.mkdir(parents=True)
+            cache_launcher = cache_scripts / "spec-loop"
+            cache_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            environment = env(root)
+            environment["HOME"] = msys_path(home)
+            command = (
+                'sh "%s" contract init --stdin-json <<\'JSON\'\n'
+                '{"forbidden_paths": ["C:/Users/computer/.claude/skills/**"]}\nJSON'
+                % msys_path(cache_launcher)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": command},
+            )
+            self.assertEqual(handlers.handle(payload, environment), {})
+
+    def test_controlled_cli_accepts_backslash_install_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            scripts = root / "plugin" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\n", encoding="utf-8")
+            home = root / "home"
+            install = home / "custom plugin"
+            install_scripts = install / "scripts"
+            install_scripts.mkdir(parents=True)
+            launcher = install_scripts / "spec-loop"
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            plugins = home / ".claude" / "plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "installed_plugins.json").write_text(
+                json.dumps(
+                    {
+                        "plugins": {
+                            "spec-loop@spec-loop": [
+                                {"installPath": str(install)}
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            environment = env(root)
+            environment["HOME"] = msys_path(home)
+            command = (
+                'sh "%s" contract init --stdin-json <<\'JSON\'\n'
+                '{"forbidden_paths": ["C:/Users/computer/.claude/skills/**"]}\nJSON'
+                % msys_path(launcher)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": command},
+            )
+            self.assertEqual(handlers.handle(payload, environment), {})
+
+    @unittest.skipUnless(os.name == "nt", "Windows MSYS path semantics")
+    def test_powershell_does_not_trust_msys_launcher(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, forbidden=("D:/Code/项目代码/Fluxen/**",))
+            scripts = root / "plugin" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "spec-loop").write_text("#!/bin/sh\n", encoding="utf-8")
+            home = root / "home"
+            cache_scripts = (
+                home
+                / ".claude"
+                / "plugins"
+                / "cache"
+                / "spec-loop"
+                / "spec-loop"
+                / "0.1.0"
+                / "scripts"
+            )
+            cache_scripts.mkdir(parents=True)
+            cache_launcher = cache_scripts / "spec-loop"
+            cache_launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            environment = env(root)
+            environment["HOME"] = msys_path(home)
+            command = (
+                'sh "%s" contract init --stdin-json <<\'JSON\'\n'
+                '{"forbidden_paths": ["C:/Users/computer/.claude/skills/**"]}\nJSON'
+                % msys_path(cache_launcher)
+            )
+            payload = base_payload(
+                root,
+                "PreToolUse",
+                tool_name="PowerShell",
+                tool_input={"command": command},
+            )
+            self.assertTrue(is_deny(handlers.handle(payload, environment)))
 
     def test_controlled_cli_parser_rejects_ambiguous_heredocs(self):
         with tempfile.TemporaryDirectory() as d:

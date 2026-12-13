@@ -91,6 +91,16 @@ def _expand_path(token, env):
     return str(value) + rest
 
 
+def _normalized_path(text):
+    """Windows 上把 MSYS /c/... 归一化为 C:/...；其他平台只展开 ~。"""
+    value = os.path.expanduser(str(text))
+    if os.name == "nt":
+        match = re.match(r"^/([A-Za-z])/(.*)$", value)
+        if match:
+            value = match.group(1).upper() + ":/" + match.group(2)
+    return value
+
+
 def _launcher_paths(root, env):
     """可信启动器 realpath：项目内 plugin/scripts、插件根、缓存与已安装清单。"""
     env = env or {}
@@ -99,9 +109,13 @@ def _launcher_paths(root, env):
         directories.append(Path(root) / "plugin" / "scripts")
     plugin_root = env.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("CLAUDE_PLUGIN_ROOT")
     if plugin_root:
-        directories.append(Path(plugin_root) / "scripts")
-    home = env.get("HOME") or os.environ.get("HOME") or os.path.expanduser("~")
-    config_root = env.get("CLAUDE_CONFIG_DIR") or str(Path(home) / ".claude")
+        directories.append(Path(_normalized_path(plugin_root)) / "scripts")
+    home = _normalized_path(
+        env.get("HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    )
+    config_root = _normalized_path(
+        env.get("CLAUDE_CONFIG_DIR") or str(Path(home) / ".claude")
+    )
     for base in (Path(config_root), Path(home) / ".claude"):
         cache = base / "plugins" / "cache" / "spec-loop" / "spec-loop"
         try:
@@ -118,7 +132,7 @@ def _launcher_paths(root, env):
             for entry in entries:
                 install = entry.get("installPath") if isinstance(entry, dict) else None
                 if isinstance(install, str) and install.strip():
-                    directories.append(Path(install) / "scripts")
+                    directories.append(Path(_normalized_path(install)) / "scripts")
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     paths = set()
@@ -130,8 +144,9 @@ def _launcher_paths(root, env):
     return paths
 
 
-def _launcher_ok(token, root, env, launchers, name):
-    expanded = os.path.expanduser(_expand_path(token, env))
+def _launcher_ok(token, root, env, launchers, name, allow_msys=True):
+    expanded = _expand_path(token, env)
+    expanded = _normalized_path(expanded) if allow_msys else os.path.expanduser(expanded)
     path = Path(expanded)
     # 相对路径会随 Bash cwd 变化，拒绝以免守卫解析与真实执行不一致。
     if not path.is_absolute():
@@ -189,7 +204,7 @@ def _split_words(text):
         return []
 
 
-def _cli_prefix(tokens, root, env, launchers):
+def _cli_prefix(tokens, root, env, launchers, allow_msys=True):
     """识别可信 CLI 启动器并返回其后的参数；不是受控入口时返回 None。"""
     if not tokens:
         return None
@@ -197,20 +212,24 @@ def _cli_prefix(tokens, root, env, launchers):
     if first in ("sh", "bash", "dash", "zsh"):
         if len(tokens) < 2:
             return None
-        if not _launcher_ok(tokens[1], root, env, launchers, "spec-loop"):
+        if not _launcher_ok(
+            tokens[1], root, env, launchers, "spec-loop", allow_msys
+        ):
             return None
         return tokens[2:]
     if first in ("python", "python3", "py"):
         if len(tokens) < 3 or tokens[2].lower() != "cli":
             return None
-        if not _launcher_ok(tokens[1], root, env, launchers, "spec_loop_hook.py"):
+        if not _launcher_ok(
+            tokens[1], root, env, launchers, "spec_loop_hook.py", allow_msys
+        ):
             return None
         return tokens[3:]
     path = tokens[0].replace("\\", "/").rstrip("/").lower()
     if path == "spec-loop":
         # PATH 上的 CLI 无法核验归属；保持 best-effort。
         return tokens[1:]
-    if not _launcher_ok(tokens[0], root, env, launchers, "spec-loop"):
+    if not _launcher_ok(tokens[0], root, env, launchers, "spec-loop", allow_msys):
         return None
     return tokens[1:]
 
@@ -232,7 +251,7 @@ def _assignment_value(line):
     return match.group(1), raw
 
 
-def _controlled_cli(command, root, env):
+def _controlled_cli(command, root, env, allow_msys=True):
     """判断是否为单条受控 CLI 状态操作；只读代理与子代理已由调用方排除。"""
     kept = _strip_heredocs(command)
     if kept is None:
@@ -266,7 +285,7 @@ def _controlled_cli(command, root, env):
             return False
         value_tokens = _split_words(value)
         # 变量值只能是启动器本身，防止把子命令或拼接藏进变量。
-        if _cli_prefix(value_tokens, root, env, launchers) != []:
+        if _cli_prefix(value_tokens, root, env, launchers, allow_msys) != []:
             return False
         used.add(name)
         tokens = value_tokens + tokens[1:]
@@ -275,7 +294,7 @@ def _controlled_cli(command, root, env):
         return False
     if set(assignments) - used:
         return False
-    args = _cli_prefix(tokens, root, env, launchers)
+    args = _cli_prefix(tokens, root, env, launchers, allow_msys)
     if args is None or not args:
         return False
     if any("$" in arg or "`" in arg for arg in args):
@@ -543,7 +562,10 @@ def _pre_shell(payload, env):
     if role in ("reviewer", "auditor", "worker") and not _shell_readonly(command):
         return _deny("spec-loop：只读/节点代理只允许 shell 只读命令。")
     root = paths.project_root(payload, env)
-    if not payload.get("agent_id") and _controlled_cli(command, root, env):
+    allow_msys = payload.get("tool_name") != "PowerShell"
+    if not payload.get("agent_id") and _controlled_cli(
+        command, root, env, allow_msys
+    ):
         return {}
     if rules.classify_command(command) == "write":
         return _deny("spec-loop：拒绝 git 写命令；提交/推送由用户手动完成。")

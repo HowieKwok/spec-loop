@@ -86,6 +86,7 @@
 - PostToolUseFailure 通常只有 error，没有完整 stdout/stderr。
 - shell 与 git 守卫可被拼接绕过；不是沙箱。
 - 受控 CLI 豁免只认单条简单调用，且只接受单引号定界符 `<<'JSON'` 的 heredoc；伪造启动器路径、未加引号/双引号定界符、注释或引号内的 heredoc 标记、拼接与重定向仍拒绝；PATH 上的 `spec-loop` 无法核验归属。
+- 启动器路径与 `HOME` 中的 MSYS `/c/...`、反斜杠 `installPath` 会归一化为 Windows 绝对路径；归一化只影响信任匹配，不改变实际执行的 shell 命令。
 - Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
 - static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
 - tree 的完整并行派发、ownership 与语义审计仍未完成。
