@@ -394,6 +394,7 @@ class TreeTest(unittest.TestCase):
                         "id": "n3",
                         "waiting_for": ["n1", "n2"],
                         "blocked_sources": [],
+                        "invalid": False,
                     }
                 ],
             )
@@ -406,6 +407,7 @@ class TreeTest(unittest.TestCase):
                         "id": "n3",
                         "waiting_for": ["n2"],
                         "blocked_sources": [],
+                        "invalid": False,
                     }
                 ],
             )
@@ -444,6 +446,7 @@ class TreeTest(unittest.TestCase):
                         "id": "n3",
                         "waiting_for": ["n1"],
                         "blocked_sources": ["n1"],
+                        "invalid": False,
                     }
                 ],
             )
@@ -474,6 +477,7 @@ class TreeTest(unittest.TestCase):
             ("non-object", [None], "<invalid edge>"),
             ("missing-to", [{"from": "n1"}], "<invalid edge>"),
             ("non-string-from", [{"from": 123, "to": "n1"}], "<invalid edge>"),
+            ("missing-source", [{"from": "nope", "to": "n1"}], "<invalid edge>"),
         ]
         for name, edges, marker in cases:
             with self.subTest(case=name):
@@ -492,6 +496,7 @@ class TreeTest(unittest.TestCase):
                     blocked = tree_mod.status(root)["blocked"]
                     self.assertTrue(blocked)
                     self.assertIn(marker, blocked[0]["waiting_for"])
+                    self.assertTrue(blocked[0]["invalid"])
 
     def test_tree_cli_status_prints_blocked(self):
         with tempfile.TemporaryDirectory() as d:
@@ -515,6 +520,7 @@ class TreeTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertIn("blocked:", out)
             self.assertIn("n2", out)
+            self.assertIn("waiting_for=n1", out)
 
     def test_merge_audit_long_message_keeps_prefix(self):
         with tempfile.TemporaryDirectory() as d:

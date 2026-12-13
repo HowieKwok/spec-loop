@@ -508,11 +508,7 @@ def _subagent_start(payload, env):
                         for x in (item.get("blocked_sources") or [])
                     }
                 )
-                broken = any(
-                    str(x).startswith("<invalid")
-                    for item in blocked
-                    for x in (item.get("waiting_for") or [])
-                )
+                broken = any(item.get("invalid") for item in blocked)
                 if broken:
                     hint = "树数据损坏，修复 tree.json 或升级。"
                 elif failed:

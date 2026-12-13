@@ -290,26 +290,36 @@ class SubagentStartHandlerTest(unittest.TestCase):
             self.assertIn("检查 blocked/failed 源节点或升级", context_text(out))
 
     def test_worker_start_survives_corrupt_edge(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            make_active(root, kind="tree")
-            tree_mod.init(root, tree_payload(), session_id="s")
-            tree = state.read_json(root, state.TREE)
-            tree["edges"] = [{"to": "n1"}]
-            state.store(root).write(state.TREE, tree)
-            out = handlers.handle(
-                base_payload(
-                    root,
-                    "SubagentStart",
-                    agent_id="w1",
-                    agent_type="spec-loop:tree-worker",
-                ),
-                env(root),
-            )
-            text = context_text(out)
-            self.assertIn("被依赖阻塞", text)
-            self.assertIn("<invalid edge>", text)
-            self.assertIn("树数据损坏", text)
+        cases = [
+            ("non-list", 5),
+            ("null", None),
+            ("non-object", [None]),
+            ("missing-to", [{"from": "n1"}]),
+            ("non-string-from", [{"from": 123, "to": "n1"}]),
+            ("missing-source", [{"from": "nope", "to": "n1"}]),
+        ]
+        for name, edges in cases:
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    make_active(root, kind="tree")
+                    tree_mod.init(root, tree_payload(), session_id="s")
+                    tree = state.read_json(root, state.TREE)
+                    tree["edges"] = edges
+                    state.store(root).write(state.TREE, tree)
+                    out = handlers.handle(
+                        base_payload(
+                            root,
+                            "SubagentStart",
+                            agent_id="w1",
+                            agent_type="spec-loop:tree-worker",
+                        ),
+                        env(root),
+                    )
+                    text = context_text(out)
+                    self.assertIn("被依赖阻塞", text)
+                    self.assertIn("<invalid edge", text)
+                    self.assertIn("树数据损坏", text)
 
     def test_worker_start_waits_for_running_source(self):
         with tempfile.TemporaryDirectory() as d:

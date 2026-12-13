@@ -591,6 +591,19 @@ def _edges(tree):
     return value if isinstance(value, list) else None
 
 
+def _edge_target(edge):
+    """规范化边为 (target, source)；损坏时返回 None。"""
+    if not isinstance(edge, dict):
+        return None
+    target = edge.get("to")
+    source = edge.get("from")
+    if not isinstance(target, str) or not target:
+        return None
+    if not isinstance(source, str) or not source:
+        return None
+    return target, source
+
+
 def _dependencies_done(tree, node_id):
     """入边源节点必须全部 done 才可认领；损坏边 fail-closed。"""
     edges = _edges(tree)
@@ -602,16 +615,12 @@ def _dependencies_done(tree, node_id):
         if isinstance(item, dict)
     }
     for edge in edges:
-        if not isinstance(edge, dict):
+        parsed = _edge_target(edge)
+        if parsed is None:
             return False
-        target = edge.get("to")
-        if not isinstance(target, str) or not target:
-            return False
+        target, source_id = parsed
         if target != node_id:
             continue
-        source_id = edge.get("from")
-        if not isinstance(source_id, str) or not source_id:
-            return False
         source = by_id.get(source_id)
         if not source or source.get("status") != "done":
             return False
@@ -634,26 +643,22 @@ def dependency_blockers(tree):
             continue
         waiting = []
         failed = []
+        invalid = invalid_edges
         if invalid_edges:
             waiting.append("<invalid edges>")
         for edge in edge_list:
-            if not isinstance(edge, dict):
+            parsed = _edge_target(edge)
+            if parsed is None:
                 waiting.append("<invalid edge>")
+                invalid = True
                 continue
-            target = edge.get("to")
-            if not isinstance(target, str) or not target:
-                waiting.append("<invalid edge>")
-                continue
+            target, source_id = parsed
             if target != node.get("id"):
-                continue
-            source_id = edge.get("from")
-            if not isinstance(source_id, str) or not source_id:
-                waiting.append("<invalid edge>")
                 continue
             source = nodes.get(source_id)
             if not source:
-                waiting.append(source_id)
-                failed.append(source_id)
+                waiting.append("<invalid edge>")
+                invalid = True
                 continue
             status = source.get("status")
             if status != "done":
@@ -666,6 +671,7 @@ def dependency_blockers(tree):
                     "id": node.get("id"),
                     "waiting_for": waiting,
                     "blocked_sources": failed,
+                    "invalid": invalid,
                 }
             )
     return sorted(blocked, key=lambda item: item.get("id") or "")
