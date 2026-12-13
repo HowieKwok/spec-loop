@@ -630,6 +630,17 @@ def finish(root, agent_id, status):
     if not node:
         return None
     node["status"] = status
+    # 同步派发队列终态，避免节点 done 后队列仍显示 running。
+    queue = value.get("dispatch_queue")
+    if isinstance(queue, list):
+        for entry in queue:
+            if not isinstance(entry, dict) or entry.get("node_id") != node_id:
+                continue
+            if entry.get("agent_id") not in (None, agent_id):
+                continue
+            entry["status"] = status
+            # 重复 SubagentStop 时保留首次完成时间。
+            entry.setdefault("finished_at", time.time())
     evidence_ids = [
         item.get("id")
         for item in state.read_evidence(root)
@@ -709,6 +720,10 @@ def close(root, session_id=None):
         if archive.exists():
             archive = archive.with_name("tree-close-%d" % int(time.time()))
         archive.mkdir(parents=True, exist_ok=True)
+        # 先复制 gate 快照，再移动破坏性文件；复制失败时保持原状态可重试。
+        gate_source = Path(state.state_dir(root)) / state.GATE
+        if gate_source.is_file():
+            shutil.copy2(str(gate_source), str(archive / state.GATE))
         for name in (state.TREE, state.AUDIT, state.AUDIT_BINDING):
             source = Path(state.state_dir(root)) / name
             if source.exists():

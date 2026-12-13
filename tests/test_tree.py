@@ -239,11 +239,67 @@ class TreeTest(unittest.TestCase):
             tree = state.read_json(root, state.TREE)
             expected = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
             self.assertEqual(audit["tree_sha256"], expected)
+            gate = {"result": "pass", "task_id": state.read_mode(root)["task_id"]}
+            state.store(root).write(state.GATE, gate)
+            gate_bytes = (state_dir(root) / "gate.json").read_bytes()
             result = tree_mod.close(root, session_id="s")
             self.assertTrue(result["closed"])
             self.assertEqual(state.read_mode(root)["kind"], "change")
             self.assertFalse((state_dir(root) / "tree.json").exists())
             self.assertTrue((state_dir(root) / "archive").exists())
+            archived_gate = pathlib.Path(result["archived"]) / "gate.json"
+            self.assertTrue(archived_gate.is_file())
+            self.assertEqual(archived_gate.read_bytes(), gate_bytes)
+            self.assertEqual(
+                (state_dir(root) / "gate.json").read_bytes(), gate_bytes
+            )
+
+    def test_finish_syncs_queue_for_each_terminal_status(self):
+        for status in ("done", "blocked", "failed"):
+            with self.subTest(status=status):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    setup_task(root, kind="tree")
+                    tree_mod.init(root, payload(), session_id="s")
+                    tree_mod.claim(root, "w1")
+                    tree_mod.finish(root, "w1", status)
+                    value = state.read_json(root, state.TREE)
+                    self.assertEqual(value["nodes"][0]["status"], status)
+                    entry = next(
+                        item
+                        for item in value["dispatch_queue"]
+                        if item.get("node_id") == value["nodes"][0]["id"]
+                    )
+                    self.assertEqual(entry["status"], status)
+                    self.assertIsNotNone(entry.get("finished_at"))
+
+    def test_finish_keeps_first_finished_at(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            tree_mod.claim(root, "w1")
+            tree_mod.finish(root, "w1", "done")
+            first = next(
+                item["finished_at"]
+                for item in state.read_json(root, state.TREE)["dispatch_queue"]
+                if item.get("node_id") == "n1"
+            )
+            tree_mod.finish(root, "w1", "failed")
+            value = state.read_json(root, state.TREE)
+            entry = next(
+                item for item in value["dispatch_queue"] if item.get("node_id") == "n1"
+            )
+            self.assertEqual(entry["status"], "failed")
+            self.assertEqual(entry["finished_at"], first)
+
+    def test_close_without_gate_creates_no_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            setup_task(root, kind="tree")
+            tree_mod.init(root, payload(), session_id="s")
+            result = tree_mod.close(root, session_id="s")
+            self.assertFalse((pathlib.Path(result["archived"]) / "gate.json").exists())
 
     def test_tree_cli_status_and_audit_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:

@@ -21,6 +21,7 @@
 - `status --json` 新增 `stage`，表示 `contract`/`change`/`review`/`gate`/`report` 流程阶段；`phase` 仍只表示契约阶段。
 - `stage` 的 gate 有效性校验 `task_id`、`contract_hash`、`diff_sha256`、`git_head` 与磁盘 `review-bundle.md` 哈希；工作树、HEAD 或审查包变化后旧 gate 不再显示为有效。
 - `status --json` 的 `stage` 修正三处边界：重新 `contract init` 未确认时回到 `contract`；缺 `review_required` 键时与 gate/report 一样视为未要求审查；`review.json` 变化后即使 bundle 未变，也不再显示 `gate`/`report`。
+- `tree.finish` 同步 `dispatch_queue` 终态与 `finished_at`；`tree close` 归档 `gate.json` 快照，避免 Stop Hook 覆盖后丢失整树门禁证据。
 
 ### Tests
 
@@ -33,6 +34,7 @@
 - 新增工作树/HEAD 变化后 `stage` 退回 review 的回归用例，并覆盖指纹计算失败时的保守回退；既有 `stage` 用例补齐 gate 指纹与审查包字段。
 - 补记上一任务：新增仅磁盘 `review-bundle.md` 变化时 `stage` 退回 review 的回归断言。
 - 新增 task-tree 命令与 tree-worker/tree-auditor 代理正文契约测试。
+- 补充 `dispatch_queue` 终态与 `tree close` gate 快照的回归断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 
 ## 0.1.0 — 2026-12-12

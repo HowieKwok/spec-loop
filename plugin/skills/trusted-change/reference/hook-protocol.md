@@ -31,6 +31,7 @@
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。
+- `tree close` 归档 tree/audit 与 `gate.json` 快照，保留整树门禁证据；当前 `gate.json` 保持不变。
 
 ## Hook 矩阵
 

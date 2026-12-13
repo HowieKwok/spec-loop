@@ -1096,7 +1096,13 @@ class SubagentStopHandlerTest(unittest.TestCase):
                 last_assistant_message="NODE_STATUS: done",
             )
             self.assertEqual(handlers.handle(stop, env(root)), {})
-            self.assertEqual(state.read_json(root, state.TREE)["nodes"][0]["status"], "done")
+            value = state.read_json(root, state.TREE)
+            self.assertEqual(value["nodes"][0]["status"], "done")
+            entry = next(
+                item for item in value["dispatch_queue"] if item.get("node_id") == "n1"
+            )
+            self.assertEqual(entry["status"], "done")
+            self.assertIsNotNone(entry.get("finished_at"))
 
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
