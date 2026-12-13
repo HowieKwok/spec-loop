@@ -202,9 +202,9 @@ def checks(tree, contract_value=None, items=None, include_evidence=True,
             fields_ok = False
             fields_detail = "node %s status is invalid" % node.get("id")
             break
-        if not isinstance(node.get("covers"), list):
+        if not isinstance(node.get("covers"), list) or not node.get("covers"):
             fields_ok = False
-            fields_detail = "node %s covers must be a list" % node.get("id")
+            fields_detail = "node %s covers must be a non-empty list" % node.get("id")
             break
         if not isinstance(node.get("evidence_ids"), list):
             fields_ok = False
@@ -297,7 +297,22 @@ def checks(tree, contract_value=None, items=None, include_evidence=True,
             path_detail = str(exc)
             break
         if contract_value:
+            contract_allowed = contract_value.get("allowed_paths")
+            if not isinstance(contract_allowed, list) or not contract_allowed:
+                path_ok = False
+                path_detail = "contract allowed_paths missing or empty"
+                break
             for item in paths:
+                if not any(
+                    scope.is_subset(item, allowed)
+                    for allowed in contract_allowed
+                ):
+                    path_ok = False
+                    path_detail = (
+                        "node %s path not within contract allowed_paths: %s"
+                        % (node.get("id"), item)
+                    )
+                    break
                 if any(
                     scope.may_overlap(item, forbidden)
                     for forbidden in contract_value.get("forbidden_paths", [])
@@ -312,36 +327,32 @@ def checks(tree, contract_value=None, items=None, include_evidence=True,
             break
     add("paths", path_ok, path_detail)
 
-    sibling_ok = True
-    sibling_detail = "sibling paths are disjoint"
-    groups = {}
-    for node in nodes:
-        groups.setdefault(node.get("parent"), []).append(node)
-    for group in groups.values():
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                left_paths = group[i].get("allowed_paths")
-                right_paths = group[j].get("allowed_paths")
-                if not isinstance(left_paths, list) or not isinstance(right_paths, list):
-                    continue
-                for left in left_paths:
-                    for right in right_paths:
-                        if scope.may_overlap(left, right):
-                            sibling_ok = False
-                            sibling_detail = "%s and %s overlap: %s / %s" % (
-                                group[i]["id"],
-                                group[j]["id"],
-                                left,
-                                right,
-                            )
-                            break
-                    if not sibling_ok:
+    disjoint_ok = True
+    disjoint_detail = "node paths are pairwise disjoint"
+    for i in range(len(nodes)):
+        for j in range(i + 1, len(nodes)):
+            left_paths = nodes[i].get("allowed_paths")
+            right_paths = nodes[j].get("allowed_paths")
+            if not isinstance(left_paths, list) or not isinstance(right_paths, list):
+                continue
+            for left in left_paths:
+                for right in right_paths:
+                    if scope.may_overlap(left, right):
+                        disjoint_ok = False
+                        disjoint_detail = "%s and %s overlap: %s / %s" % (
+                            nodes[i].get("id"),
+                            nodes[j].get("id"),
+                            left,
+                            right,
+                        )
                         break
-                if not sibling_ok:
+                if not disjoint_ok:
                     break
-            if not sibling_ok:
+            if not disjoint_ok:
                 break
-    add("siblings", sibling_ok, sibling_detail)
+        if not disjoint_ok:
+            break
+    add("disjoint", disjoint_ok, disjoint_detail)
 
     if contract_value is None:
         add(
@@ -520,6 +531,7 @@ def audit(root, session_id=None):
         tree_sha = hashlib.sha256(
             state.canonical(tree).encode("utf-8")
         ).hexdigest()
+        old_audit = state.read_json(root, state.AUDIT) or {}
         audit_value = {
             "schema_version": 1,
             "task_id": mode.get("task_id"),
@@ -529,8 +541,15 @@ def audit(root, session_id=None):
             "result": _result(result_checks),
             "findings": findings,
             "updated_at": time.time(),
-            "revision": int((state.read_json(root, state.AUDIT) or {}).get("revision") or 0) + 1,
+            "revision": int(old_audit.get("revision") or 0) + 1,
         }
+        semantic = old_audit.get("semantic")
+        if isinstance(semantic, dict):
+            # 保留语义审计结论；树变了就标 stale，旧结论不得被静默清除。
+            preserved = dict(semantic)
+            if preserved.get("tree_sha256") != tree_sha:
+                preserved["stale"] = True
+            audit_value["semantic"] = preserved
         state.store(root).write(state.AUDIT, audit_value)
     return audit_value
 
@@ -548,6 +567,10 @@ def status(root):
     if tree:
         tree_hash = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
     checks_sha = audit.get("checks_tree_sha256") or audit.get("tree_sha256")
+    semantic = audit.get("semantic") if isinstance(audit.get("semantic"), dict) else {}
+    semantic_stale = semantic.get("stale") if semantic else None
+    if semantic and tree_hash and semantic.get("tree_sha256") != tree_hash:
+        semantic_stale = True
     return {
         "active": bool(
             mode
@@ -559,6 +582,10 @@ def status(root):
         "status": counts,
         "audit_result": audit.get("result"),
         "audit_stale": bool(tree_hash and audit and checks_sha != tree_hash),
+        "semantic_result": semantic.get("result"),
+        "semantic_stale": semantic_stale,
+        "semantic_tree_sha256": semantic.get("tree_sha256"),
+        "semantic_required": mode.get("kind") == "tree",
         "blocked": dependency_blockers(tree),
     }
 
@@ -695,7 +722,7 @@ def first_pending(tree, agent_id=None):
             status = node.get("status")
             if status == "running":
                 return node
-            if status not in ("pending", "done", "blocked", "failed"):
+            if status not in STATUSES:
                 return None
             # 已绑定但非 running 时仍需通过依赖检查，避免损坏树绕过。
             if _dependencies_done(tree, node.get("id")):
@@ -856,10 +883,23 @@ def merge_audit(root, agent_id, result, message):
         audit["checks"] = []
     if not isinstance(audit.get("findings"), list):
         audit["findings"] = []
+    deterministic_fail = any(
+        item.get("status") == "fail" for item in audit.get("checks") or []
+    )
+
+    def add_finding(text):
+        if text not in audit["findings"]:
+            audit["findings"].append(text)
+
     if result == "FAIL":
         audit["result"] = "fail"
-        audit["findings"].append("tree-auditor: %s" % str(message or "AUDIT: FAIL")[:300])
-    elif audit.get("result") != "fail":
+        add_finding("tree-auditor: %s" % str(message or "AUDIT: FAIL")[:300])
+    elif deterministic_fail:
+        audit["result"] = "fail"
+        add_finding(
+            "tree-auditor: deterministic checks failed; semantic PASS is not sufficient"
+        )
+    else:
         audit["result"] = "pass"
     audit["updated_at"] = time.time()
     audit["revision"] = int(audit.get("revision") or 0) + 1
@@ -882,6 +922,28 @@ def close(root, session_id=None):
         tree = state.read_json(root, state.TREE)
         if not tree:
             raise TreeError("tree.json not found")
+        if tree.get("task_id") != mode.get("task_id"):
+            raise TreeError("tree belongs to another task")
+        # 已持有 state lock，必须走 gate 的 locked 入口，避免重复加锁。
+        from . import gate as gate_mod
+
+        try:
+            gate_value = gate_mod.run(root, session_id=session_id, locked=True)
+        except Exception as exc:
+            raise TreeError("tree close blocked by gate: %s" % exc)
+        if (
+            gate_value.get("kind") != "tree"
+            or gate_value.get("task_id") != mode.get("task_id")
+            or gate_value.get("result") != "pass"
+        ):
+            raise TreeError(
+                "tree close blocked by gate: %s"
+                % (
+                    gate_value.get("reason")
+                    or gate_value.get("result")
+                    or "gate not passed"
+                )
+            )
         task_id = state.safe_task_id(mode.get("task_id"))
         archive = Path(state.state_dir(root)) / "archive" / task_id / "tree-close"
         if archive.exists():
@@ -918,4 +980,9 @@ def close(root, session_id=None):
                     % ("; ".join(restore_errors), archive)
                 ) from exc
             raise
-    return {"closed": True, "kind": "change", "archived": str(archive)}
+    return {
+        "closed": True,
+        "kind": "change",
+        "archived": str(archive),
+        "gate_result": "pass",
+    }

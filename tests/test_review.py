@@ -1,5 +1,6 @@
 """P2b1 审查结果解析与落盘。"""
 
+import hashlib
 import pathlib
 import sys
 import tempfile
@@ -69,13 +70,21 @@ class ReviewTest(unittest.TestCase):
                     "need_context": [],
                 },
             )
-            result = review.record(
-                root,
-                "REVIEWED_BUNDLE_SHA256: x\nVERDICT: PASS\n",
-                session_id="s",
-            )
+            text = "REVIEWED_BUNDLE_SHA256: x\nVERDICT: PASS\n"
+            result = review.record(root, text, session_id="s")
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["round"], 1)
+            self.assertEqual(result["text_path"], "review-text.md")
+            self.assertEqual(
+                (state.state_dir(root) / "review-text.md").read_text(
+                    encoding="utf-8"
+                ),
+                text,
+            )
+            self.assertEqual(
+                result["text_sha256"],
+                hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            )
 
     def test_record_requires_matching_bundle_sha(self):
         with tempfile.TemporaryDirectory() as d:

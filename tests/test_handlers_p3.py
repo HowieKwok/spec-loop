@@ -50,6 +50,33 @@ def tree_payload():
     }
 
 
+def bind_workers(root, *agent_ids, node_id="n1"):
+    """测试用：把多个 agent 绑定到同一 running 节点，验证 ownership 第二道防线。"""
+    value = state.read_json(root, state.TREE)
+    node = next(item for item in value["nodes"] if item.get("id") == node_id)
+    node["status"] = "running"
+    queue = value.get("dispatch_queue")
+    if not isinstance(queue, list):
+        queue = []
+        value["dispatch_queue"] = queue
+    for agent_id in agent_ids:
+        entry = next(
+            (
+                item
+                for item in queue
+                if item.get("node_id") == node_id
+                and item.get("agent_id") == agent_id
+            ),
+            None,
+        )
+        if entry is None:
+            entry = {"node_id": node_id, "agent_id": agent_id}
+            queue.append(entry)
+        entry.update({"status": "running", "claimed_at": 1.0})
+        entry.pop("finished_at", None)
+    state.store(root).write(state.TREE, value)
+
+
 class SessionHandlerTest(unittest.TestCase):
     def test_session_start_binds_and_injects(self):
         with tempfile.TemporaryDirectory() as d:
@@ -231,6 +258,29 @@ class SubagentStartHandlerTest(unittest.TestCase):
             self.assertTrue(
                 any(item.get("agent_id") == "w1" for item in value["dispatch_queue"])
             )
+
+    def test_worker_lock_timeout_does_not_inject_workable_node(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            make_active(root, kind="tree")
+            tree_mod.init(root, tree_payload(), session_id="s")
+            out = handlers.handle(
+                base_payload(
+                    root,
+                    "SubagentStart",
+                    agent_id="w1",
+                    agent_type="spec-loop:tree-worker",
+                    _spec_loop_lock_timeout=True,
+                ),
+                env(root),
+            )
+            text = context_text(out)
+            self.assertIn("锁超时", text)
+            self.assertIn("未认领", text)
+            self.assertIn("不要编辑", text)
+            self.assertNotIn("allowed_paths=", text)
+            value = state.read_json(root, state.TREE)
+            self.assertEqual(value["nodes"][0]["status"], "pending")
 
     def test_worker_start_reports_dependency_block(self):
         with tempfile.TemporaryDirectory() as d:
@@ -587,6 +637,7 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 },
                 session_id="s",
             )
+            bind_workers(root, "w1", "w2")
             state.store(root).write("ownership.json", {"w1": ["a.py"]})
             payload = base_payload(
                 root,
@@ -655,6 +706,7 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 },
                 session_id="s",
             )
+            bind_workers(root, "w1", "w2")
             edit = base_payload(
                 root,
                 "PreToolUse",
@@ -703,6 +755,7 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 },
                 session_id="s",
             )
+            bind_workers(root, "w2")
             state.store(root).write("ownership.json", {"w1": ["a.py"]})
             payload = base_payload(
                 root,

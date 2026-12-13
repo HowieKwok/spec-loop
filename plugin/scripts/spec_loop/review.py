@@ -1,5 +1,6 @@
 """P2b1 审查结果落盘：VERDICT / NEED_CONTEXT / round。"""
 
+import hashlib
 import re
 import time
 
@@ -76,7 +77,14 @@ def _record_locked(root, text, agent_id=None, session_id=None):
         raise ReviewError("review belongs to another task")
 
     result = parse(text, expected_bundle_sha=pending.get("bundle_sha256"))
+    raw_text = str(text or "")
+    try:
+        state.write_text(root, "review-text.md", raw_text)
+    except OSError as exc:
+        raise ReviewError("cannot save review text: %s" % exc)
     review = dict(pending)
+    review["text_path"] = "review-text.md"
+    review["text_sha256"] = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     review["verdict"] = result["verdict"]
     review["blockers"] = result["blockers"]
     review["need_context"] = result["need_context"]

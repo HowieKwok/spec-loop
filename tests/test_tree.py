@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 from p2b2_support import append_evidence, make_repo, setup_task  # noqa: E402
-from spec_loop import cli, state, tree as tree_mod  # noqa: E402
+from spec_loop import cli, gate as gate_mod, state, tree as tree_mod  # noqa: E402
 from spec_loop.paths import state_dir  # noqa: E402
 
 
@@ -40,6 +40,21 @@ def payload(nodes=None, edges=None):
         ],
         "edges": edges or [],
     }
+
+
+def patched_gate(root, result="pass"):
+    """close 测试只关心 close 的 gate 前置；用返回快照替代真实 gate。"""
+    task_id = state.read_mode(root)["task_id"]
+    return mock.patch.object(
+        gate_mod,
+        "run",
+        return_value={
+            "kind": "tree",
+            "task_id": task_id,
+            "result": result,
+            "reason": "test gate",
+        },
+    )
 
 
 def cli_call(root, argv, env=None):
@@ -252,19 +267,20 @@ class TreeTest(unittest.TestCase):
                     raise OSError("boom")
                 return original(path_self, *args, **kwargs)
 
-            with mock.patch.object(pathlib.Path, "unlink", flaky):
-                with self.assertRaises(OSError):
-                    tree_mod.close(root, session_id="s")
-            self.assertTrue((state_dir(root) / "tree.json").is_file())
-            self.assertTrue((state_dir(root) / "audit.json").is_file())
-            self.assertEqual(
-                (state_dir(root) / "tree.json").read_bytes(), tree_bytes
-            )
-            self.assertEqual(
-                (state_dir(root) / "audit.json").read_bytes(), audit_bytes
-            )
-            self.assertEqual(state.read_mode(root)["kind"], "tree")
-            result = tree_mod.close(root, session_id="s")
+            with patched_gate(root):
+                with mock.patch.object(pathlib.Path, "unlink", flaky):
+                    with self.assertRaises(OSError):
+                        tree_mod.close(root, session_id="s")
+                self.assertTrue((state_dir(root) / "tree.json").is_file())
+                self.assertTrue((state_dir(root) / "audit.json").is_file())
+                self.assertEqual(
+                    (state_dir(root) / "tree.json").read_bytes(), tree_bytes
+                )
+                self.assertEqual(
+                    (state_dir(root) / "audit.json").read_bytes(), audit_bytes
+                )
+                self.assertEqual(state.read_mode(root)["kind"], "tree")
+                result = tree_mod.close(root, session_id="s")
             self.assertTrue(result["closed"])
 
     def test_close_write_mode_failure_restores_files(self):
@@ -276,19 +292,20 @@ class TreeTest(unittest.TestCase):
             state.store(root).write(state.AUDIT, {"result": "pass"})
             tree_bytes = (state_dir(root) / "tree.json").read_bytes()
             audit_bytes = (state_dir(root) / "audit.json").read_bytes()
-            with mock.patch.object(
-                tree_mod.state, "write_mode", side_effect=OSError("boom")
-            ):
-                with self.assertRaises(OSError):
-                    tree_mod.close(root, session_id="s")
-            self.assertEqual(
-                (state_dir(root) / "tree.json").read_bytes(), tree_bytes
-            )
-            self.assertEqual(
-                (state_dir(root) / "audit.json").read_bytes(), audit_bytes
-            )
-            self.assertEqual(state.read_mode(root)["kind"], "tree")
-            result = tree_mod.close(root, session_id="s")
+            with patched_gate(root):
+                with mock.patch.object(
+                    tree_mod.state, "write_mode", side_effect=OSError("boom")
+                ):
+                    with self.assertRaises(OSError):
+                        tree_mod.close(root, session_id="s")
+                self.assertEqual(
+                    (state_dir(root) / "tree.json").read_bytes(), tree_bytes
+                )
+                self.assertEqual(
+                    (state_dir(root) / "audit.json").read_bytes(), audit_bytes
+                )
+                self.assertEqual(state.read_mode(root)["kind"], "tree")
+                result = tree_mod.close(root, session_id="s")
             self.assertTrue(result["closed"])
 
     def test_close_restore_failure_reports_archive(self):
@@ -315,12 +332,13 @@ class TreeTest(unittest.TestCase):
                     raise OSError("restore boom")
                 return real_copy(*args, **kwargs)
 
-            with mock.patch.object(pathlib.Path, "unlink", flaky_unlink):
-                with mock.patch.object(
-                    tree_mod.shutil, "copy2", side_effect=flaky_copy
-                ):
-                    with self.assertRaises(OSError) as ctx:
-                        tree_mod.close(root, session_id="s")
+            with patched_gate(root):
+                with mock.patch.object(pathlib.Path, "unlink", flaky_unlink):
+                    with mock.patch.object(
+                        tree_mod.shutil, "copy2", side_effect=flaky_copy
+                    ):
+                        with self.assertRaises(OSError) as ctx:
+                            tree_mod.close(root, session_id="s")
             self.assertIn("restore incomplete", str(ctx.exception))
             self.assertIn("tree-close", str(ctx.exception))
             self.assertIn(
@@ -769,7 +787,8 @@ class TreeTest(unittest.TestCase):
             gate = {"result": "pass", "task_id": state.read_mode(root)["task_id"]}
             state.store(root).write(state.GATE, gate)
             gate_bytes = (state_dir(root) / "gate.json").read_bytes()
-            result = tree_mod.close(root, session_id="s")
+            with patched_gate(root):
+                result = tree_mod.close(root, session_id="s")
             self.assertTrue(result["closed"])
             self.assertEqual(state.read_mode(root)["kind"], "change")
             self.assertFalse((state_dir(root) / "tree.json").exists())
@@ -820,13 +839,17 @@ class TreeTest(unittest.TestCase):
             self.assertEqual(entry["status"], "failed")
             self.assertEqual(entry["finished_at"], first)
 
-    def test_close_without_gate_creates_no_snapshot(self):
+    def test_close_requires_passing_gate(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             setup_task(root, kind="tree")
             tree_mod.init(root, payload(), session_id="s")
-            result = tree_mod.close(root, session_id="s")
-            self.assertFalse((pathlib.Path(result["archived"]) / "gate.json").exists())
+            with patched_gate(root, "fail"):
+                with self.assertRaises(tree_mod.TreeError):
+                    tree_mod.close(root, session_id="s")
+            self.assertFalse((state_dir(root) / "archive").exists())
+            self.assertTrue((state_dir(root) / "tree.json").is_file())
+            self.assertEqual(state.read_mode(root)["kind"], "tree")
 
     def test_close_copy_failure_keeps_tree_and_kind(self):
         for fail_after in (0, 1, 2, 3):
@@ -848,14 +871,15 @@ class TreeTest(unittest.TestCase):
                         calls["n"] += 1
                         return None
 
-                    with mock.patch.object(
-                        tree_mod.shutil, "copy2", side_effect=flaky
-                    ):
-                        with self.assertRaises(OSError):
-                            tree_mod.close(root, session_id="s")
-                    self.assertTrue((state_dir(root) / "tree.json").is_file())
-                    self.assertEqual(state.read_mode(root)["kind"], "tree")
-                    result = tree_mod.close(root, session_id="s")
+                    with patched_gate(root):
+                        with mock.patch.object(
+                            tree_mod.shutil, "copy2", side_effect=flaky
+                        ):
+                            with self.assertRaises(OSError):
+                                tree_mod.close(root, session_id="s")
+                        self.assertTrue((state_dir(root) / "tree.json").is_file())
+                        self.assertEqual(state.read_mode(root)["kind"], "tree")
+                        result = tree_mod.close(root, session_id="s")
                     self.assertTrue(result["closed"])
                     self.assertTrue(
                         (pathlib.Path(result["archived"]) / "gate.json").is_file()

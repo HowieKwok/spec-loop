@@ -403,15 +403,58 @@ def _test_file_frozen(contract_value, rel):
     return False
 
 
-def _scope_for(payload, root, contract_value):
-    allowed = list(contract_value.get("allowed_paths") or [])
-    forbidden = list(contract_value.get("forbidden_paths") or [])
-    if role_of(payload.get("agent_type")) == "worker" and payload.get("agent_id"):
-        value = state.read_json(root, state.TREE)
-        node = tree.node_by_id(value, tree.binding_node(value, payload.get("agent_id")))
-        if node and isinstance(node.get("allowed_paths"), list) and node["allowed_paths"]:
-            allowed = node["allowed_paths"]
-    return allowed, forbidden
+def _scope_for(contract_value):
+    return (
+        list(contract_value.get("allowed_paths") or []),
+        list(contract_value.get("forbidden_paths") or []),
+    )
+
+
+def _worker_node(payload, root, mode):
+    """返回 (node, None) 或 (None, reason)；worker 写入必须 fail-closed。"""
+    if mode.get("kind") != "tree":
+        return None, "worker 只能用于 tree 任务"
+    value = state.read_json(root, state.TREE)
+    if not isinstance(value, dict):
+        return None, "tree.json 缺失"
+    if value.get("task_id") != mode.get("task_id"):
+        return None, "tree 属于其他任务"
+    agent_id = payload.get("agent_id")
+    if not agent_id:
+        return None, "worker 缺少 agent_id"
+    node = tree.node_by_id(value, tree.binding_node(value, agent_id))
+    if not node:
+        return None, "worker 未绑定节点"
+    if node.get("status") != "running":
+        return None, "绑定节点未处于 running"
+    entry = next(
+        (
+            item
+            for item in value.get("dispatch_queue") or []
+            if isinstance(item, dict)
+            and item.get("node_id") == node.get("id")
+            and item.get("agent_id") == agent_id
+        ),
+        None,
+    )
+    claimed_at = entry.get("claimed_at") if entry else None
+    try:
+        claimed_ok = (
+            type(claimed_at) in (int, float)
+            and math.isfinite(float(claimed_at))
+        )
+    except (OverflowError, ValueError):
+        claimed_ok = False
+    if entry is None or entry.get("status") != "running" or not claimed_ok:
+        return None, "worker 绑定未处于 running"
+    paths = node.get("allowed_paths")
+    if (
+        not isinstance(paths, list)
+        or not paths
+        or not all(isinstance(item, str) and item for item in paths)
+    ):
+        return None, "节点 allowed_paths 无效"
+    return node, None
 
 
 def _session_start(payload, env):
@@ -490,6 +533,13 @@ def _subagent_start(payload, env):
         if not value:
             return {}
         node = tree.first_pending(value, agent_id) if timeout else tree.claim(root, agent_id)
+        if timeout:
+            hint = "首个待处理节点 %s 未认领；" % node.get("id") if node else ""
+            return _context(
+                "SubagentStart",
+                "spec-loop：状态锁超时，%s不要编辑任何文件；输出 NODE_STATUS: blocked，等待重试或下一批派发。"
+                % hint,
+            )
         if not node:
             blocked = tree.dependency_blockers(value)
             if blocked:
@@ -517,9 +567,13 @@ def _subagent_start(payload, env):
                     hint = "等待源节点完成后重试或下一批派发。"
                 return _context(
                     "SubagentStart",
-                    "spec-loop：无待派发节点；被依赖阻塞：%s。%s" % (detail, hint),
+                    "spec-loop：无待派发节点；被依赖阻塞：%s。%s 不要编辑任何文件；输出 NODE_STATUS: blocked 并说明原因。"
+                    % (detail, hint),
                 )
-            return _context("SubagentStart", "spec-loop：无待派发节点。")
+            return _context(
+                "SubagentStart",
+                "spec-loop：无待派发节点。不要编辑任何文件；输出 NODE_STATUS: blocked 并说明原因。",
+            )
         text = "节点 %s；allowed_paths=%s；末行 NODE_STATUS: done|blocked|failed。" % (
             node.get("id"),
             ", ".join(str(item) for item in node.get("allowed_paths", [])),
@@ -600,7 +654,14 @@ def _pre_edit(payload, env):
         return _deny("spec-loop：不得编辑 .git：%s" % rel)
     if _test_file_frozen(contract_value, rel):
         return _deny("spec-loop：测试文件已冻结：%s" % rel)
-    allowed, forbidden = _scope_for(payload, root, contract_value)
+    if role == "worker":
+        node, reason = _worker_node(payload, root, mode)
+        if node is None:
+            return _deny("spec-loop：%s；拒绝 worker 写入。" % reason)
+        allowed = node["allowed_paths"]
+        forbidden = list(contract_value.get("forbidden_paths") or [])
+    else:
+        allowed, forbidden = _scope_for(contract_value)
     if scope.matches_any(forbidden, rel):
         return _deny("spec-loop：禁止路径：%s" % rel)
     if not scope.matches_any(allowed, rel):
@@ -609,6 +670,10 @@ def _pre_edit(payload, env):
             % (rel, ", ".join(str(item) for item in allowed[:3]))
         )
     if role == "worker":
+        if not scope.matches_any(contract_value.get("allowed_paths") or [], rel):
+            return _deny(
+                "spec-loop：%s 不在契约 allowed_paths；拒绝 worker 写入。" % rel
+            )
         key = _actor_key(payload)
         owners = _ownership_owners(root, rel)
         if owners and key not in owners:

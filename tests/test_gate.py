@@ -1,5 +1,6 @@
 """P2b2 gate：确定性检查、失败注入、gate show 与 CLI。"""
 
+import hashlib
 import io
 import json
 import pathlib
@@ -54,6 +55,36 @@ def tree_payload(nodes=None, edges=None):
         ],
         "edges": edges or [],
     }
+
+
+def tree_sha(root):
+    tree = state.read_json(root, state.TREE)
+    return hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
+
+
+def attach_semantic(root, result="PASS", stale=False, sha=None):
+    audit = state.read_json(root, state.AUDIT)
+    audit["semantic"] = {
+        "result": result,
+        "stale": stale,
+        "tree_sha256": sha if sha is not None else tree_sha(root),
+    }
+    state.store(root).write(state.AUDIT, audit)
+
+
+def ready_gate_tree(root):
+    """建立可过确定性 tree gate 的状态，供 semantic 矩阵复用。"""
+    _, _, fp = setup_task(root, kind="tree")
+    tree_mod.init(root, tree_payload(), session_id="s")
+    tree = state.read_json(root, state.TREE)
+    for index, node in enumerate(tree["nodes"]):
+        node["status"] = "done"
+        node["evidence_ids"] = ["e%d" % (index + 1)]
+        append_evidence(root, id="e%d" % (index + 1))
+    state.store(root).write(state.TREE, tree)
+    audit = tree_mod.audit(root, session_id="s")
+    assert audit["result"] == "pass", audit
+    return fp
 
 
 class GateTest(unittest.TestCase):
@@ -323,6 +354,7 @@ class GateTest(unittest.TestCase):
             state.store(root).write(state.TREE, tree)
             audit = tree_mod.audit(root, session_id="s")
             self.assertEqual(audit["result"], "pass", audit)
+            attach_semantic(root)
             result = run_gate(root, fp)
             self.assertEqual(checks(result)["tree"]["status"], "pass", result)
 
@@ -364,8 +396,38 @@ class GateTest(unittest.TestCase):
             audit = tree_mod.audit(root, session_id="s")
             audit.pop("checks_tree_sha256", None)
             state.store(root).write(state.AUDIT, audit)
+            attach_semantic(root)
             result = run_gate(root, fp)
             self.assertEqual(checks(result)["tree"]["status"], "pass", result)
+
+    def test_tree_gate_requires_fresh_semantic_pass(self):
+        cases = [
+            ("missing", None),
+            ("fail", ("FAIL", False, None)),
+            ("stale", ("PASS", True, None)),
+            ("hash", ("PASS", False, "old")),
+        ]
+        for name, value in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as d:
+                    root = pathlib.Path(d)
+                    fp = ready_gate_tree(root)
+                    if value is not None:
+                        result, stale, sha = value
+                        attach_semantic(root, result, stale, sha)
+                    gate_result = run_gate(root, fp)
+                    self.assertEqual(
+                        checks(gate_result)["tree"]["status"], "fail", gate_result
+                    )
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            fp = ready_gate_tree(root)
+            attach_semantic(root)
+            gate_result = run_gate(root, fp)
+            self.assertEqual(
+                checks(gate_result)["tree"]["status"], "pass", gate_result
+            )
 
     def test_reason_lists_first_two_failures(self):
         with tempfile.TemporaryDirectory() as d:

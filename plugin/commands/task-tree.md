@@ -28,14 +28,14 @@ disable-model-invocation: true
 - `id`：稳定短标识。
 - `parent`：父节点 id；根节点省略。
 - `covers`：对应的契约验收 id。
-- `allowed_paths`：该节点允许修改的项目内路径；必须落在契约 `allowed_paths` 内；同父节点之间不得重叠。
+- `allowed_paths`：该节点允许修改的项目内路径；必须由确定性检查证明 ⊆ 契约 `allowed_paths`；任意两个节点路径不得重叠。
 - 可选 `status`（默认 pending）、`attempts`、`evidence_ids`。
 
 边 `edges` 用 `{from, to}` 表示依赖。`dispatch_queue` 的每个元素是 `{node_id, status: "pending"}`，按数组顺序派发；`edges` 只表达依赖，调度者必须保证被依赖节点先完成。`batch_baseline` 记录批次基线。
 
-约束：节点 ≤20、深度 ≤3、每个父节点子节点 ≤8；所有节点 `covers` 的并集必须覆盖契约全部验收；同父节点路径不重叠；依赖无环；`allowed_paths` 不得落在状态目录或 `.git`。
+约束：节点 ≤20、深度 ≤3、每个父节点子节点 ≤8；每个节点 `covers` 非空，且所有节点 `covers` 的并集必须覆盖契约全部验收；所有节点路径两两不重叠（含父子、表亲与多根）；依赖无环；`allowed_paths` 不得落在状态目录或 `.git`。
 
-确定性检查覆盖 schema、节点 id/parent、数量/深度、依赖环、路径格式与 forbidden 重叠、同父（多个根节点也视为同级）路径与 covers 并集。done 证据只在 `tree audit` 与 gate 检查，`tree init`/`--dry-run` 不校验。节点 `allowed_paths` 是否落在契约 `allowed_paths` 内不在确定性检查中，必须由用户与 `tree-auditor` 核对。
+确定性检查覆盖 schema、节点 id/parent、数量/深度、依赖环、路径格式、节点路径 ⊆ 契约、forbidden 重叠、全树路径两两互斥与 covers 并集。节点路径 ⊆ 契约的证明只支持字面路径容器与 `prefix/**` 容器；其他 glob 容器会被保守拒绝，需要改写契约或节点路径。done 证据只在 `tree audit` 与 gate 检查，`tree init`/`--dry-run` 不校验。
 
 ## 3. 初始化与审计
 
@@ -62,8 +62,8 @@ NODE_STATUS: done|blocked|failed
 
 1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。`tree audit` 与 gate 会拦截非终态节点，但交付前仍要逐节点读 `tree.json` 确认 `status=done`。
 2. 重跑 `$SL tree audit`，让确定性检查与 done 证据对应最终树；再启动 `spec-loop:tree-auditor` 做语义审计。审计者只读，末行 `AUDIT: PASS|FAIL`；FAIL 时修树并重新 audit/复审，不要 `tree close`。
-3. 在 `kind=tree` 时完成 bundle、独立审查、gate 与 report；gate 的 tree 检查要求 audit 的树哈希与当前树一致，report 会读取节点状态。
-4. 全部门禁通过后再 `$SL tree close`；它归档 tree/audit 并把任务 kind 改回 change。
+3. 在 `kind=tree` 时完成 bundle、独立审查、gate 与 report；gate 的 tree 检查要求 audit 的树哈希与当前树一致，并要求 `audit.semantic` 为同树 PASS、`stale=False`；report 会读取节点状态。
+4. `$SL tree close` 会在持有状态锁时重跑 gate；gate 未通过则拒绝关闭。通过后归档新鲜 gate/tree/audit，并把任务 kind 改回 change。放弃树任务用 `$SL off` 或 `$SL clean --yes --force`，不要用 close 绕过门禁。
 5. 给用户的四段交付说明必须列出节点状态、covers 覆盖、越界与未验证项。
 
 ## 硬规则

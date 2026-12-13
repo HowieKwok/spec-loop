@@ -359,13 +359,15 @@ def cmd_tree_status(args, env, stdout):
         _print(stdout, result)
     else:
         stdout.write(
-            "active=%s kind=%s nodes=%s audit=%s%s\n"
+            "active=%s kind=%s nodes=%s audit=%s%s semantic=%s%s\n"
             % (
                 result.get("active"),
                 result.get("kind"),
                 result.get("nodes"),
                 result.get("audit_result"),
                 " (stale)" if result.get("audit_stale") else "",
+                result.get("semantic_result") or "missing",
+                " (stale)" if result.get("semantic_stale") else "",
             )
         )
         for item in result.get("blocked") or []:

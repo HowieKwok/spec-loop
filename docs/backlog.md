@@ -1,28 +1,39 @@
 # 已知债务
 
-## task-tree
+## 已处理（M1）
 
-### 1. 绑定分支状态白名单硬编码
+- `first_pending` 绑定分支改用 `STATUSES`，不再硬编码状态白名单。
+- 补绑定 `pending` 且入边源未 `done` 的认领拒绝用例。
+- 补绑定 `done` 且入边源未 `done` 的认领拒绝用例。
+- 更新 `docs/methodology.md` 的树门禁、节点互斥、语义审计与 close 描述。
 
-- 位置：`plugin/scripts/spec_loop/tree.py` 的 `first_pending` 绑定分支。
-- 现状：`pending`/`done`/`blocked`/`failed` 白名单硬编码，与 `STATUSES` 重复定义。
-- 风险：`STATUSES` 新增合法状态时，已绑定节点会被静默拒绝，且没有结构化原因。
-- 建议：用 `STATUSES` 排除 `running`，保持单一事实源。
+## 已处理（M1 审查遗留）
 
-### 2. 绑定 pending 且有效边源未 done 的用例缺失
+- bundle 证据区显示当前指纹与每条证据指纹前缀。
+- SubagentStart 锁超时不再给 worker 注入可工作节点。
+- 审查原文落盘 `review-text.md` 并随任务归档。
+- `tree status` 的 semantic stale 比较当前树哈希；`claimed_at` 拒绝 bool/非有限值。
+- hook-protocol 与 methodology 补充 worker/agent_id 与子集容器限制；表亲重叠用例；findings 去重。
 
-- 现状：已有“绑定 pending + 悬空边”和“绑定 pending + 依赖满足可认领”用例。
-- 风险：`_dependencies_done` 对有效边但源节点未 done 的判断回归时无法发现。
-- 建议：补源节点 pending、绑定节点 pending 时 `claim` 返回 `None` 的断言。
+## 待处理
 
-### 3. done 重试的依赖门禁测试盲区
+### ownership
 
-- 现状：`done` 重试用例没有入边，“依赖仍须满足”的注释未被实际验证。
-- 风险：done 节点在源未完成时被重新认领的回归无法发现。
-- 建议：构造 done 节点且其入边源未 done，断言 `claim` 返回 `None`。
+- 主会话通过 shell 写入的路径不记录 ownership；worker 可能覆盖主会话经 shell 改过的路径。
+- PreToolUse 的 ownership 读取是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
+- `ownership.json` 损坏或 owner 值非列表时的提示与测试仍可补强。
 
-### 4. docs/methodology.md 过时描述
+### 长任务连续性（M2）
 
-- 现状：仍称“确定性门禁可能只校验审计与节点证据的一致性”。
-- 风险：与 gate 已重跑 checks、拦截非终态节点的实现不一致，可能误导维护者。
-- 建议：更新该方法论文档对应段落与检查清单。
+- `arm --takeover` 会归档旧契约、证据与树，没有保留状态的 resume。
+- running 节点没有租约、超时回收或 attempts 上限。
+- SubagentStop 的队列排空预算有限，证据时间戳在排空时写入；迟到证据可能缺失或错配。
+- SessionStart 只注入一行提示，未包含 stage、树状态与下一步；compact 未实测。
+
+### 规模与工具（M3）
+
+- 树 20 节点、diff 256 KiB、审查 2 轮等上限未提供分阶段或可配置路径。
+- review escalated 后没有显式 reset 命令。
+- static/manual 验证模式没有 `kind=check` 证据入口。
+- 每次编辑重算全量变更指纹；长任务性能未基准化。
+- 语义审计尚未绑定契约哈希与 auditor 身份。

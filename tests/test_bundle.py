@@ -86,6 +86,17 @@ class BundleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             setup(root)
+            state.store(root).append(
+                state.EVIDENCE,
+                {
+                    "id": "e2",
+                    "kind": "edit",
+                    "command": "Edit",
+                    "outcome": "pass",
+                    "diff_sha256": "abc123def4567890",
+                    "output_summary": "Edit a.py",
+                },
+            )
             p1, p2 = self.fake_git()
             with p1, p2:
                 result = bundle.build(root)
@@ -95,6 +106,8 @@ class BundleTest(unittest.TestCase):
             self.assertIn("diff --git", text)
             self.assertIn("note.txt", text)
             self.assertIn("pytest", text)
+            self.assertIn("current_diff_sha256: %s" % result["diff_sha256"], text)
+            self.assertIn("fp=abc123def456", text)
             self.assertIn("- `a.py` 修改", text)
             self.assertIn("- `note.txt` 新增", text)
             self.assertNotIn("## 任务树", text)

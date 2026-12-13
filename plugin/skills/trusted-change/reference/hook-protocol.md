@@ -31,10 +31,12 @@
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。
-- `tree close` 归档 tree/audit 与 `gate.json` 快照；复制或删除快照中途失败时回滚并保持可重试；回滚也失败时抛错并提示从归档手工恢复；当前 `gate.json` 保持不变。
+- `tree close` 在已持有的状态锁内重跑 gate；gate 未通过即拒绝关闭，不提供静默绕过。通过后归档 tree/audit 与新鲜 `gate.json` 快照；复制或删除快照中途失败时回滚并保持可重试；回滚也失败时抛错并提示从归档手工恢复；close 不删除、不移动 `gate.json`，重跑 gate 会更新其内容。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
+- 树任务的 gate 要求 `audit.semantic` 为同树 PASS：`result=PASS`、`stale=False`、`tree_sha256` 等于当前树哈希。`tree.audit` 保留旧 semantic，树变化时标 stale，缺失/FAIL/stale 都会阻断 gate 与 close。
+- 确定性 tree checks 强制：每个节点 `covers` 非空；节点路径可证明 ⊆ 契约 `allowed_paths`；全树节点路径两两互斥（含父子、表亲与多根）。
 - 树任务的 bundle 拼入节点摘要、covers 与 audit 结果，不占 diff/未跟踪/上下文预算。
 - `tree.claim` 只选择 edges 入边源节点全部 done 的 pending 节点；依赖未完成时 SubagentStart 返回“无待派发节点”，并列出 `tree status` 的 `blocked` 节点与阻塞源。源 blocked/failed 时下游不会认领。损坏的 edges（非列表、显式 null、边非对象、缺/空/非字符串 `from` 或 `to`、悬空 `from`/`to`）按全树 fail-closed 处理：任一损坏边都会让所有 pending 节点不可认领，直到修复 tree.json；status 显示 `<invalid edge(s)>`，`blocked` 条目含 `blocked_sources`。损坏边提示为“树数据损坏，修复 tree.json 或升级”。
-- `PreToolUse` 编辑时，worker 不得写其他执行者已在 `ownership.json` 中记录的路径；自己拥有的路径与主会话编辑仍允许。多 owner 时当前 worker 在集合中即允许；无 `agent_id` 的 worker 使用独立 `worker` key，不与 `main` 合并；ownership.json 损坏按 fail-closed 拒绝。该检查是 best-effort，并发首次编辑存在短暂窗口。
+- `PreToolUse` 编辑时，worker 必须已绑定一个 running 节点，且写入路径同时在节点 `allowed_paths` 与契约 `allowed_paths` 内；未绑定、节点非 running、任务类型不符或越界一律拒绝。绑定通过后，worker 不得写其他执行者已在 `ownership.json` 中记录的路径；自己拥有的路径与主会话编辑仍允许。多 owner 时当前 worker 在集合中即允许；worker 必须有 `agent_id` 才能写入，无 `agent_id` 的 `worker` ownership key 只用于历史记录，PreToolUse 不再放行；ownership.json 损坏按 fail-closed 拒绝。ownership 是第二道防线，并发首次编辑仍有短暂窗口；节点范围互斥才是主保证。
 
 ## Hook 矩阵
 

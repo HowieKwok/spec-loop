@@ -262,8 +262,27 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
             else "tree_sha256"
         )
         checks_sha = audit_value.get(checks_field)
+        semantic = audit_value.get("semantic")
         if checks_sha != expected:
             add("tree", False, "audit %s is stale" % checks_field)
+        elif not isinstance(semantic, dict):
+            add(
+                "tree",
+                False,
+                "audit.semantic missing; run tree audit, then tree-auditor",
+            )
+        elif semantic.get("result") != "PASS":
+            add(
+                "tree",
+                False,
+                "audit semantic result=%s" % semantic.get("result"),
+            )
+        elif semantic.get("stale") is None:
+            add("tree", False, "audit semantic stale flag missing")
+        elif semantic.get("stale") is not False:
+            add("tree", False, "audit semantic is stale")
+        elif semantic.get("tree_sha256") != expected:
+            add("tree", False, "audit semantic tree hash is stale")
         else:
             try:
                 tree_checks, findings = tree_mod.checks(

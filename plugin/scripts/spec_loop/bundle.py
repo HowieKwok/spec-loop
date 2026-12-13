@@ -360,7 +360,10 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
         )
         requirement_body = requirement_text.rstrip("\n")
         contract_body = json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True)
-        evidence_body = evidence.bundle_text(root)
+        fp = fingerprint.code_fingerprint(root, entries=entries)
+        evidence_body = evidence.bundle_text(
+            root, current_fp=fp.get("diff_sha256")
+        )
         tree_value = state.read_json(root, state.TREE)
         audit_value = state.read_json(root, state.AUDIT)
         tree_body = ""
@@ -407,7 +410,6 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
         text = "".join(parts)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         target = state.store(root).path("review-bundle.md")
-        fp = fingerprint.code_fingerprint(root, entries=entries)
         large = max_diff > DEFAULT_DIFF or max_untracked > DEFAULT_UNTRACKED or max_context > DEFAULT_CONTEXT
         review = _plan_review(
             root,

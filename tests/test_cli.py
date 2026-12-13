@@ -136,6 +136,7 @@ class CliTest(unittest.TestCase):
             self.call(["contract", "init", "--stdin-json"])
         self.call(["contract", "confirm", "--yes"])
         state.store(self.root).append(state.EVIDENCE, {"id": "e1", "outcome": "fail"})
+        state.write_text(self.root, "review-text.md", "review text\n")
         code, out, err = self.call(["arm", "--goal", "second", "--takeover", "--json"])
         self.assertEqual(code, 0, err)
         second = json.loads(out)
@@ -144,6 +145,7 @@ class CliTest(unittest.TestCase):
         archive = state_dir(self.root) / "archive" / first["task_id"]
         self.assertTrue((archive / "contract.json").exists())
         self.assertTrue((archive / "evidence.jsonl").exists())
+        self.assertTrue((archive / "review-text.md").exists())
 
     def test_unarmed_commands_do_not_create_state(self):
         code, _, err = self.call(["off"])

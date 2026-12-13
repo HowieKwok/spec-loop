@@ -15,6 +15,7 @@
 - 交付门禁：契约、HEAD、范围、测试证据、审查哈希、树审计。
 - Hook 矩阵：`SessionStart`、`SubagentStart`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`SubagentStop`、`Stop`。
 - `trusted-change` 技能正文与四份 reference、`adversarial-reviewer` 审查契约、`/spec-loop:preflight` 命令正文、`task-tree` 命令与 `tree-worker`/`tree-auditor` 代理正文。
+- task-tree 信任闭环：`tree close` 重跑 gate；树 gate 要求同树语义审计 PASS；确定性校验节点路径 ⊆ 契约与全树两两互斥；worker 写入必须绑定 running 节点。
 
 尚未完成：
 
@@ -70,7 +71,7 @@ spec-loop tree audit
 spec-loop tree close
 ```
 
-`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。
+`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
 
 `status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。
 
@@ -80,7 +81,7 @@ spec-loop tree close
 
 - `SessionStart`：绑定/刷新会话，注入流程提示；其他会话只提示接管；`source=clear` 在非锁超时且确认 owner 后失活。
 - `SubagentStart`：reviewer 注入轮次、bundle 与 bundle sha；worker 认领节点；auditor 注入树路径与被审计树 sha。
-- `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
+- `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；worker 必须绑定 running 节点且路径同时在节点与契约范围内；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
 - `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership 与契约精确测试证据；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。
 - `SubagentStop`：落盘 `VERDICT` / `NODE_STATUS` / `AUDIT`，缺失最多阻断一次。
 - `Stop`：在状态锁内运行 gate；失败阻断一次，第二次放行并标记 `needs_user_decision`；指纹或状态变化后重新阻断。
@@ -121,7 +122,7 @@ python -m unittest discover -s tests -v
 claude plugin validate "D:/Code/项目代码/spec-loop" --strict --json
 ```
 
-当前 285 个测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
+当前测试覆盖：manifest、启动器 fail-open、状态存储、跨进程锁、队列、路径/exclude、只读 git、runtime 锁+队列、arm/contract/status/doctor、fingerprint、bundle、review、gate、report、tree 基座与信任闭环、Hook 处理器与 Stop 门禁、技能/代理/命令正文。
 
 ## 范围边界
 

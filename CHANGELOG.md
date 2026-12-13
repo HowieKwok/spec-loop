@@ -29,6 +29,17 @@
 - 状态标签抽为公共 `labels.status_label`；report 的 Diff 审计复用同一标签，与 bundle 一致。
 - `tree.claim` 按 edges 依赖就绪选择节点，源节点未全部 done 时不再认领下游；`tree status` 与 Hook 会列出被依赖阻塞的节点与阻塞源；损坏的边（含悬空/空串 `from`/`to`）按全树 fail-closed 处理并带结构化 `invalid` 标志，`tree status` 人类输出显示 blocked，Hook 区分损坏/升级/等待；审计无基线或树变化的原因前缀移到落盘消息开头。
 - `tree close` 删除或状态切换失败时从归档副本恢复，恢复失败会抛错并提示手工恢复；audit 保留 `checks_tree_sha256`，无 binding 时以它为语义审计基线；`status`、gate 与 bundle 统一按 checks/semantic 哈希判断过期。
+- `tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 强制同树语义审计 PASS，缺失、FAIL 或 stale 均阻断。
+- `tree.audit` 保留旧 semantic，树变化时标 stale 且不清除；`merge_audit` 结果按确定性 checks 与语义结果重算。
+- 确定性 tree checks 强制每个节点 `covers` 非空、节点路径可证明 ⊆ 契约 `allowed_paths`、全树节点路径两两互斥（含父子、表亲与多根）。
+- worker 写入必须绑定 running 节点，且路径同时在节点与契约范围内；未认领或无待派发节点时禁止编辑。
+- `first_pending` 绑定分支改用 `STATUSES`，不再硬编码状态白名单。
+- 审查包证据区增加 `current_diff_sha256` 与每条证据的 `fp=` 前缀，审查者可直接对照当前指纹。
+- `review record` 把审查者原文写入 `review-text.md` 并记录 sha256；`arm --takeover` 随任务归档。
+- SubagentStart 锁超时时 worker 不再收到可工作节点；上下文明确未认领、不要编辑、输出 blocked。
+- `tree status` 的 semantic stale 同时比较当前树哈希；worker 绑定拒绝 bool/非有限 `claimed_at`。
+- `merge_audit` 的 findings 去重；hook-protocol 与 methodology 补充 no-agent_id worker 与子集容器限制。
+- 新增表亲路径重叠、锁超时 worker、审查原文、semantic stale 与 claimed_at 边界用例。
 
 ### Tests
 
@@ -49,6 +60,7 @@
 - 新增依赖就绪认领、阻塞源可见性、损坏边 fail-closed、status blocked 输出、仅 checks 单边过期与审计原因前缀断言；Hook 侧覆盖十种损坏边形态，CLI 锁定 waiting_for，多节点用例锁定全树阻塞。
 - 新增 close 删除回滚与内容一致、依赖环/边缺失/多根重叠、merge_audit checks 保留与 legacy audit 回退断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
+- 新增 M1 树信任闭环用例：close 拒绝无 gate、真实 gate + semantic PASS 后 close、semantic 保留/过期、空 covers、节点越出契约、父子/表亲路径互斥、worker 绑定/越界拒绝、绑定 pending/done 的依赖门禁。
 
 ## 0.1.0 — 2026-12-12
 

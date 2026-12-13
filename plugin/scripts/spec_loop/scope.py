@@ -105,6 +105,24 @@ def may_overlap(left, right):
     return _prefix_related(literal_prefix(left_norm), literal_prefix(right_norm))
 
 
+def is_subset(pattern, container):
+    """保守证明 pattern 匹配的路径都落在 container 内；有疑问返回 False。"""
+    pat = _fold(pattern)
+    con = _fold(container)
+    if not pat or not con:
+        return False
+    if pat == con:
+        return True
+    if not has_glob(con):
+        # container 是目录语义：pattern 必须位于其子树内。
+        return pat.startswith(con + "/")
+    prefix = literal_prefix(con)
+    if con == prefix + "/**":
+        # 只认最后一段递归的容器；其他 glob 容器保守拒绝。
+        return pat == prefix or pat.startswith(prefix + "/")
+    return False
+
+
 def is_state_path(path):
     normalized = _fold(path).rstrip("/")
     prefix = _fold(STATE_PREFIX).rstrip("/")

@@ -70,11 +70,15 @@ def summary(root):
     return counts
 
 
-def bundle_text(root, fail_limit=FAIL_LIMIT):
+def bundle_text(root, fail_limit=FAIL_LIMIT, current_fp=None):
     lines = []
+    if current_fp:
+        lines.append("current_diff_sha256: %s" % current_fp)
+        lines.append("")
     for item in state.read_evidence(root):
+        evidence_fp = str(item.get("diff_sha256") or "-")[:12]
         lines.append(
-            "- %s | %s | %s | %s | %s | exit=%s"
+            "- %s | %s | %s | %s | %s | exit=%s | fp=%s"
             % (
                 item.get("id", "?"),
                 item.get("kind", "?"),
@@ -82,6 +86,7 @@ def bundle_text(root, fail_limit=FAIL_LIMIT):
                 item.get("command", "-"),
                 item.get("outcome", "unknown"),
                 item.get("exit_code"),
+                evidence_fp,
             )
         )
         output = str(item.get("output_summary") or "").strip()

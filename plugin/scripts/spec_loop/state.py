@@ -87,6 +87,7 @@ TASK_FILES = (
     REQUIREMENT,
     REPORT,
     "review-bundle.md",
+    "review-text.md",
     "ownership.json",
     "fingerprints.json",
 )

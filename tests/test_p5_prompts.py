@@ -64,6 +64,10 @@ class CommandTest(unittest.TestCase):
             "重跑 `$SL tree audit`",
             "草案阶段不跑 `tree audit`",
             "全部节点完成后再按第 5 节重跑 audit",
+            "两两不重叠",
+            "语义审计",
+            "重跑 gate",
+            "gate 未通过则拒绝关闭",
         ):
             self.assertIn(needle, body)
         self.assertRegex(body, r"(?m)^NODE_STATUS: done\|blocked\|failed$")
@@ -86,6 +90,8 @@ class WorkerTest(unittest.TestCase):
             "最后一条非空行",
             "不运行测试",
             "认领状态由主会话核对",
+            "无待派发节点",
+            "running",
             "不 commit",
         ):
             self.assertIn(needle, body)
@@ -108,10 +114,12 @@ class AuditorTest(unittest.TestCase):
             "covers",
             "allowed_paths",
             "最后一条非空行",
-            "必须落在契约 `allowed_paths` 内",
+            "⊆ 契约 `allowed_paths`",
+            "全树两两互斥",
             "每个节点至少有非空 `covers`",
             "存在 pending/running 节点",
             "按 blocker 记录并判 FAIL",
+            "语义审计是 gate 必需项",
         ):
             self.assertIn(needle, body)
         self.assertRegex(body, r"(?m)^AUDIT: PASS\|FAIL$")
