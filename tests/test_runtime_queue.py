@@ -290,10 +290,13 @@ class RuntimeQueueTest(unittest.TestCase):
                 self.assertLess(1, timeout)
                 continue
             wait = runtime.WAITS.get(event, 0.0)
-            drains = runtime.DRAINS.get(event, 0.0)
-            if event in ("PostToolUse", "PostToolUseFailure", "SubagentStop", "Stop"):
-                drains *= 2
-            self.assertLess(wait + drains + 1, timeout, event)
+            if event not in runtime.DRAINS:
+                self.assertLess(wait + 1, timeout, event)
+                continue
+            allowance = 10.0 if event == "Stop" else 5.0
+            self.assertLess(
+                wait + runtime.DRAINS[event] + allowance, timeout, event
+            )
 
 
 if __name__ == "__main__":

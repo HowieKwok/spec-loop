@@ -564,24 +564,32 @@ def _attempts(node):
         return 0
 
 
-def _lease_expired(entry, node, now):
+def _finite_number(value):
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def lease_deadline(entry, node):
+    """租约截止时间；None 表示无法证明有效，按已过期处理。"""
     entry = entry if isinstance(entry, dict) else {}
     node = node if isinstance(node, dict) else {}
-    lease = node.get("lease_expires_at")
-    if type(lease) not in (int, float):
-        lease = entry.get("lease_expires_at")
-    if type(lease) not in (int, float):
-        claimed = entry.get("claimed_at")
-        if type(claimed) in (int, float):
-            lease = claimed + LEASE_SECONDS
-    try:
-        return (
-            type(lease) in (int, float)
-            and math.isfinite(float(lease))
-            and now > float(lease)
-        )
-    except (OverflowError, ValueError):
-        return False
+    if "lease_expires_at" in node:
+        # 显式租约字段一旦非法即过期，不回退 entry 或 claimed_at。
+        return _finite_number(node.get("lease_expires_at"))
+    if "lease_expires_at" in entry:
+        return _finite_number(entry.get("lease_expires_at"))
+    claimed = _finite_number(entry.get("claimed_at"))
+    return None if claimed is None else claimed + LEASE_SECONDS
+
+
+def _lease_expired(entry, node, now):
+    deadline = lease_deadline(entry, node)
+    return deadline is None or now > deadline
 
 
 def _purge_ownership(root, agents):
@@ -629,6 +637,9 @@ def _reclaim_expired(tree, now):
         node["status"] = "pending"
         node.pop("lease_expires_at", None)
         node["reclaims"] = int(node.get("reclaims") or 0) + 1
+        if _attempts(node) >= MAX_ATTEMPTS:
+            node["status"] = "blocked"
+            node["blocked_reason"] = "attempts exhausted"
         entry["status"] = "pending"
         for key in ("agent_id", "claimed_at", "lease_expires_at", "finished_at"):
             entry.pop(key, None)
@@ -642,6 +653,9 @@ def _reclaim_expired(tree, now):
         node["status"] = "pending"
         node.pop("lease_expires_at", None)
         node["reclaims"] = int(node.get("reclaims") or 0) + 1
+        if _attempts(node) >= MAX_ATTEMPTS:
+            node["status"] = "blocked"
+            node["blocked_reason"] = "attempts exhausted"
     return reclaimed
 
 
@@ -666,28 +680,9 @@ def refresh_lease(root, node_id, agent_id):
     if not entry:
         return False
     now = time.time()
-    lease = node.get("lease_expires_at")
-    if "lease_expires_at" in node:
-        # 明确写过租约后，过期就是过期，不能回退到 claimed_at 复活。
-        try:
-            valid = (
-                type(lease) in (int, float)
-                and math.isfinite(float(lease))
-                and now <= float(lease)
-            )
-        except (OverflowError, ValueError):
-            valid = False
-    else:
-        claimed = entry.get("claimed_at")
-        try:
-            valid = (
-                type(claimed) in (int, float)
-                and math.isfinite(float(claimed))
-                and now <= float(claimed) + LEASE_SECONDS
-            )
-        except (OverflowError, ValueError):
-            valid = False
-    if not valid:
+    # 与 reclaim/status/worker 共用同一判定：显式非法租约不得复活。
+    deadline = lease_deadline(entry, node)
+    if deadline is None or now > deadline:
         return False
     node["lease_expires_at"] = now + LEASE_SECONDS
     entry["lease_expires_at"] = node["lease_expires_at"]

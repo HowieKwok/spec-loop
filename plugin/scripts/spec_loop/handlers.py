@@ -447,18 +447,9 @@ def _worker_node(payload, root, mode):
         claimed_ok = False
     if entry is None or entry.get("status") != "running" or not claimed_ok:
         return None, "worker 绑定未处于 running"
-    if "lease_expires_at" in node:
-        lease = node.get("lease_expires_at")
-        try:
-            lease_ok = (
-                type(lease) in (int, float)
-                and math.isfinite(float(lease))
-                and time.time() <= float(lease)
-            )
-        except (OverflowError, ValueError):
-            lease_ok = False
-        if not lease_ok:
-            return None, "节点租约无效或已过期"
+    deadline = tree.lease_deadline(entry, node)
+    if deadline is None or time.time() > deadline:
+        return None, "节点租约无效或已过期"
     paths = node.get("allowed_paths")
     if (
         not isinstance(paths, list)
@@ -815,7 +806,9 @@ def _record_edit(root, payload):
         if current:
             tree.refresh_lease(root, node_id, agent_id)
         tree.attach_late_evidence(root, node_id, item["id"], event_time)
-    if node_id and not current:
+    if not current and (
+        node_id or role_of(payload.get("agent_type")) == "worker"
+    ):
         return
     key = _actor_key(payload)
     ownership = state.read_json(root, "ownership.json")

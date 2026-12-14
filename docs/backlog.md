@@ -22,6 +22,13 @@
 - 终态节点在 claim 窗口内的迟到 edit 证据幂等回绑。
 - running 节点租约、`tree reclaim`、attempts 上限 3，status 暴露 `lease_expired`/`attempts_exhausted`。
 
+## 已处理（M2a 审查遗留）
+
+- `Stop`/`SubagentStop`/`PostToolUse`/`PostToolUseFailure` 两次排空共享总预算；`Stop` hook timeout 上调到 40s，不变式测试计入 handler 余量。
+- 非法或非有限租约按已过期回收；缺失租约回退 entry 租约与 `claimed_at+LEASE_SECONDS`；worker PreToolUse 与 reclaim 共用同一判定。
+- worker 无当前绑定不写 ownership；reclaim 对 attempts 达上限的节点直接标 blocked；队列目录不可读写入 DRAIN 日志。
+- 补 freeze → reclaim → re-claim → finish → runtime.process 排空用例。
+
 ## 待处理
 
 ### ownership

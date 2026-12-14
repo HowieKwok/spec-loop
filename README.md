@@ -72,7 +72,7 @@ spec-loop tree reclaim
 spec-loop tree close
 ```
 
-`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
+`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；已有活跃任务需 `--takeover`。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；显式非法或非有限租约按已过期处理，缺失租约回退 entry 租约与 `claimed_at`；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
 
 `status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。
 
@@ -84,8 +84,8 @@ spec-loop tree close
 - `SubagentStart`：reviewer 注入轮次、bundle 与 bundle sha；worker 认领节点；auditor 注入树路径与被审计树 sha。
 - `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；worker 必须绑定 running 节点且路径同时在节点与契约范围内；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
 - `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership 与契约精确测试证据；事件时间与节点归属在 freeze 时冻结；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。
-- `SubagentStop`：落盘 `VERDICT` / `NODE_STATUS` / `AUDIT`，缺失最多阻断一次；排空预算 4s（Stop 6s）。
-- `Stop`：在状态锁内运行 gate；失败阻断一次，第二次放行并标记 `needs_user_decision`；指纹或状态变化后重新阻断。
+- `SubagentStop`：落盘 `VERDICT` / `NODE_STATUS` / `AUDIT`，缺失最多阻断一次；handler 前后两次排空共享总预算 4s（Stop 6s）。
+- `Stop`：在状态锁内运行 gate；hook timeout 40s；失败阻断一次，第二次放行并标记 `needs_user_decision`；指纹或状态变化后重新阻断。
 
 Hook 命令统一为 `sh "${CLAUDE_PLUGIN_ROOT}/scripts/spec-loop-hook"`；无 mode 项目走 shell 快速路径，不启动 Python。`docs/verified-behaviour.md` 记录已实测行为与未验证项。
 

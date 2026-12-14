@@ -45,6 +45,10 @@
 - 终态节点在 claim 窗口内的迟到 edit 证据幂等回绑到 `evidence_ids`；窗口外忽略。
 - `tree.claim` 写 15 分钟租约；新增 `tree reclaim` 回收过期 running 节点并清除旧 agent 绑定与 ownership。
 - `attempts` 上限为 3，超限节点标记 blocked/attempts exhausted；`tree status --json` 暴露 `lease_expired` 与 `attempts_exhausted`。
+- `Stop`/`SubagentStop`/`PostToolUse`/`PostToolUseFailure` 的 handler 前后两次排空共享同一总预算；`Stop` hook timeout 从 30s 上调到 40s，并把 handler 余量纳入不变式测试。
+- 租约判定统一为 `tree.lease_deadline`：显式非法或非有限租约按已过期回收，缺失租约回退 entry 租约与 `claimed_at+LEASE_SECONDS`；worker PreToolUse 复用同一判定，消除 running 节点卡死。
+- worker 无当前绑定时不再写 `ownership.json`；`tree reclaim` 对 attempts 达上限的节点直接标 `blocked`；队列目录不可读时写入 `DRAIN_BUDGET` 错误日志。
+- 新增 NaN/Infinity/null 租约矩阵、显式非法租约不回退、旧 claimed_at worker 拒绝、reclaim attempts、ownership 与 DRAIN 日志回归用例。
 
 ### Tests
 

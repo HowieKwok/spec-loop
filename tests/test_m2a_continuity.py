@@ -371,14 +371,19 @@ class M2AContinuityTest(unittest.TestCase):
     def test_drain_budgets_increased(self):
         self.assertGreaterEqual(runtime.DRAINS["SubagentStop"], 4.0)
         self.assertGreaterEqual(runtime.DRAINS["Stop"], 6.0)
+        allowances = {"Stop": 10.0}
         for event, timeout in runtime.TIMEOUTS.items():
             if event == "PreToolUse":
                 continue
             wait = runtime.WAITS.get(event, 0.0)
-            drains = runtime.DRAINS.get(event, 0.0)
-            if event in ("PostToolUse", "PostToolUseFailure", "SubagentStop", "Stop"):
-                drains *= 2
-            self.assertLess(wait + drains + 1, timeout, event)
+            if event not in runtime.DRAINS:
+                self.assertLess(wait + 1, timeout, event)
+                continue
+            self.assertLess(
+                wait + runtime.DRAINS[event] + allowances.get(event, 5.0),
+                timeout,
+                event,
+            )
 
 
 if __name__ == "__main__":

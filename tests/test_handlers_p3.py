@@ -7,6 +7,7 @@ import pathlib
 import re
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -72,7 +73,7 @@ def bind_workers(root, *agent_ids, node_id="n1"):
         if entry is None:
             entry = {"node_id": node_id, "agent_id": agent_id}
             queue.append(entry)
-        entry.update({"status": "running", "claimed_at": 1.0})
+        entry.update({"status": "running", "claimed_at": time.time()})
         entry.pop("finished_at", None)
     state.store(root).write(state.TREE, value)
 

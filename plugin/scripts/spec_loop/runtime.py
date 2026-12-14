@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 
 from .common import record_error, truthy
 from .mode import is_active, read_mode
@@ -32,7 +33,7 @@ TIMEOUTS = {
     "PostToolUse": 20.0,
     "PostToolUseFailure": 20.0,
     "SubagentStop": 20.0,
-    "Stop": 30.0,
+    "Stop": 40.0,
 }
 
 
@@ -75,11 +76,41 @@ def _drain_with_budget(queue_dir, handler, budget, env, event, log=True):
             for name in os.listdir(queue_dir)
             if name.endswith(".json")
         )
-    except OSError:
-        remaining = 0
+    except FileNotFoundError:
+        # 目录尚未创建就是空队列，属于正常路径，不记错误。
+        return
+    except OSError as exc:
+        # 队列不可读不是“无剩余”，必须留证据，否则预算耗尽不可观测。
+        record_error(
+            env, "DRAIN_BUDGET %s queue unreadable: %s\n" % (event, exc)
+        )
+        return
     if remaining:
         record_error(
             env, "DRAIN_BUDGET %s remaining=%d\n" % (event, remaining)
+        )
+
+
+def _drain_pair(queue_dir, handler, payload, event, budget, env):
+    """handler 前后两次排空共享同一个总预算。"""
+    deadline = time.monotonic() + budget
+    _drain_with_budget(
+        queue_dir,
+        handler,
+        max(0.0, deadline - time.monotonic()),
+        env,
+        event,
+        log=False,
+    )
+    try:
+        return handler(payload) or {}
+    finally:
+        _drain_with_budget(
+            queue_dir,
+            handler,
+            max(0.0, deadline - time.monotonic()),
+            env,
+            event,
         )
 
 
@@ -118,20 +149,9 @@ def process(payload, env, handler=None, freeze=None):
                     return {}
                 record_error(env, "spec-loop: enqueue failed\n")
                 return {}
-            _drain_with_budget(
-                queue_dir,
-                handler,
-                DRAINS.get(event, 5.0),
-                env,
-                event,
-                log=False,
+            out = _drain_pair(
+                queue_dir, handler, payload, event, DRAINS.get(event, 5.0), env
             )
-            try:
-                out = handler(payload) or {}
-            finally:
-                _drain_with_budget(
-                    queue_dir, handler, DRAINS.get(event, 5.0), env, event
-                )
             return out if isinstance(out, dict) else {}
 
     if event in ("SubagentStop", "Stop"):
@@ -141,20 +161,9 @@ def process(payload, env, handler=None, freeze=None):
                     return _timed_out(payload, env, handler, event)
                 record_error(env, "LOCK_TIMEOUT %s\n" % event)
                 return {}
-            _drain_with_budget(
-                queue_dir,
-                handler,
-                DRAINS.get(event, 2.0),
-                env,
-                event,
-                log=False,
+            out = _drain_pair(
+                queue_dir, handler, payload, event, DRAINS.get(event, 2.0), env
             )
-            try:
-                out = handler(payload) or {}
-            finally:
-                _drain_with_budget(
-                    queue_dir, handler, DRAINS.get(event, 2.0), env, event
-                )
             return out if isinstance(out, dict) else {}
 
     if event in ("SessionStart", "SubagentStart"):
