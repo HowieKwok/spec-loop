@@ -5,6 +5,8 @@ import json
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -15,7 +17,7 @@ sys.path.insert(0, str(TESTS))
 
 from p2b2_support import setup_task  # noqa: E402
 from p3_support import base_payload, context_text, env  # noqa: E402
-from spec_loop import cli, handlers, state, tree as tree_mod  # noqa: E402
+from spec_loop import cli, handlers, runtime, state, tree as tree_mod  # noqa: E402
 from spec_loop.paths import state_dir  # noqa: E402
 
 PRODUCTS = (
@@ -320,6 +322,136 @@ class ResumeTest(unittest.TestCase):
         with self.assertRaises(state.ResumeError):
             state.resume_task(root, "new", force=True)
         self.assertEqual(state.read_mode(root)["session_id"], "old")
+
+    def test_resume_same_owner_corrupt_tree_rejected(self):
+        root = self.make_task()
+        (state_dir(root) / state.TREE).write_text("{bad", encoding="utf-8")
+        with self.assertRaises(state.ResumeError):
+            state.resume_task(root, "s")
+        self.assertEqual(state.read_mode(root)["session_id"], "s")
+
+    def test_resume_same_owner_corrupt_contract_rejected(self):
+        root = self.make_task()
+        (state_dir(root) / state.CONTRACT).write_text("{bad", encoding="utf-8")
+        with self.assertRaises(state.ResumeError):
+            state.resume_task(root, "s")
+        self.assertEqual(state.read_mode(root)["session_id"], "s")
+
+    def test_resume_live_guard_only_for_tree(self):
+        root = self.make_task(kind="change")
+        mode = state.read_mode(root)
+        now = time.time()
+        state.store(root).write(
+            state.TREE,
+            {
+                "task_id": mode["task_id"],
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "parent": None,
+                        "covers": ["A1"],
+                        "allowed_paths": ["plugin/n1/**"],
+                        "status": "running",
+                    }
+                ],
+                "dispatch_queue": [
+                    {
+                        "node_id": "n1",
+                        "status": "running",
+                        "agent_id": "w1",
+                        "claimed_at": now,
+                        "lease_expires_at": now + 100,
+                    }
+                ],
+            },
+        )
+        own_by(root, "old")
+        seen = []
+
+        def guard():
+            seen.append(True)
+            return ["n1"]
+
+        result = state.resume_task(
+            root, "new", force=True, live_guard=guard
+        )
+        self.assertTrue(result["resumed"])
+        self.assertEqual(seen, [])
+
+    def test_cli_resume_same_owner_without_tree_json_skips_reclaim(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = pathlib.Path(temporary.name)
+        setup_task(root, kind="tree")
+        code, out, err = cli_call(
+            root, ["resume", "--session", "s", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertFalse(result["resumed"])
+        self.assertEqual(
+            result["reclaim"]["skipped"], "tree.json not found"
+        )
+
+    def test_resume_guard_blocks_real_claim_attempt(self):
+        root = self.make_task()
+        tree_mod.claim(root, "w1")
+        value = state.read_json(root, state.TREE)
+        value["nodes"].append(
+            {
+                "id": "n2",
+                "parent": None,
+                "covers": ["A1"],
+                "allowed_paths": ["plugin/n2/**"],
+                "status": "pending",
+                "attempts": 0,
+                "evidence_ids": [],
+            }
+        )
+        value["dispatch_queue"].append(
+            {"node_id": "n2", "status": "pending"}
+        )
+        state.store(root).write(state.TREE, value)
+        own_by(root, "old")
+        results = []
+
+        def guard():
+            def attempt():
+                results.append(
+                    runtime.process(
+                        base_payload(
+                            root,
+                            "SubagentStart",
+                            session="old",
+                            agent_id="w2",
+                            agent_type="spec-loop:tree-worker",
+                        ),
+                        env(root),
+                        handler=lambda item: handlers.handle(item, env(root)),
+                    )
+                )
+
+            thread = threading.Thread(target=attempt)
+            thread.start()
+            thread.join(timeout=2)
+            return ["n1"]
+
+        with mock.patch.dict(runtime.WAITS, {"SubagentStart": 0.05}):
+            with self.assertRaises(state.ResumeError):
+                state.resume_task(
+                    root, "new", force=True, live_guard=guard
+                )
+        self.assertTrue(results)
+        self.assertIn("锁超时", context_text(results[0]))
+        value = state.read_json(root, state.TREE)
+        n2 = next(node for node in value["nodes"] if node["id"] == "n2")
+        self.assertEqual(n2["status"], "pending")
+        self.assertFalse(
+            any(
+                item.get("agent_id") == "w2"
+                for item in value["dispatch_queue"]
+            )
+        )
 
     def test_tree_live_workers_helper(self):
         root = self.make_task()

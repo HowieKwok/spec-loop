@@ -50,7 +50,7 @@
 - 同 owner resume 也会 reclaim 过期树节点；resume 成功但 reclaim 失败时返回 1 并显式报告 `reclaim.error`。
 - live worker 探测移入 resume 的 state 锁内，避免探测与 owner 切换之间的 claim 竞态。
 - `kind=tree` 尚无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时仍保留 `resumed=true` 与 `reclaim.error` 输出。
-- 共享 `tree.live_workers` 判定；contract/tree JSON 损坏时 resume 抛 `ResumeError`。
+- 共享 `tree.live_workers` 判定；contract/tree JSON 损坏时 resume 抛 `ResumeError`；live 阻断只对 `kind=tree` 生效；同 owner no-op 也校验损坏 JSON。
 - `Stop`/`SubagentStop`/`PostToolUse`/`PostToolUseFailure` 的 handler 前后两次排空共享同一总预算；`Stop` hook timeout 从 30s 上调到 40s，并把 handler 余量纳入不变式测试。
 - 租约判定统一为 `tree.lease_deadline`：显式非法或非有限租约按已过期回收，缺失租约回退 entry 租约与 `claimed_at+LEASE_SECONDS`；worker PreToolUse 复用同一判定，消除 running 节点卡死。
 - worker 无当前绑定时不再写 `ownership.json`；`tree reclaim` 对 attempts 达上限的节点直接标 `blocked`；队列目录不可读时写入 `DRAIN_BUDGET` 错误日志。

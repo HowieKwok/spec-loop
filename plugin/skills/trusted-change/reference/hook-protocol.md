@@ -28,7 +28,7 @@
 ## 状态
 
 - 所有状态写入只经过 `spec-loop` CLI 或 Hook；模型不要手写。
-- `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`。resume 后自动 `tree reclaim` 过期节点；无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时 CLI 仍输出 `resumed=true` 与 `reclaim.error`，返回 1 但 owner 切换已生效。`arm --takeover` 仍是归档旧任务并新建 task。
+- `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`；live 阻断只对 `kind=tree` 生效。resume 后自动 `tree reclaim` 过期节点；无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时 CLI 仍输出 `resumed=true` 与 `reclaim.error`，返回 1 但 owner 切换已生效。contract/tree JSON 损坏时 resume 抛错，不按缺失处理。`arm --takeover` 仍是归档旧任务并新建 task。
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。

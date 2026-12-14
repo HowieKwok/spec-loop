@@ -205,21 +205,7 @@ def resume_task(root, session_id, force=False, live_guard=None):
             raise ResumeError("mode belongs to another project")
         if mode.get("active") is not True:
             raise ResumeError("task is not active; use arm or a new task")
-        owner = mode.get("session_id")
-        if owner == session_id:
-            return {"resumed": False, "mode": mode, "previous_session": owner}
-        if owner and not force:
-            raise ResumeError(
-                "active task belongs to another session; pass --force"
-            )
-        if live_guard is not None:
-            live = live_guard()
-            if live:
-                raise ResumeError(
-                    "live workers are still running (%s); stop the old "
-                    "session or pass --allow-live-workers"
-                    % ", ".join(str(item) for item in live)
-                )
+        # 先校验 JSON 可解析，同 owner no-op 也不能把损坏状态当成“缺失”。
         contract = _read_existing_json(root, CONTRACT)
         if (
             isinstance(contract, dict)
@@ -232,6 +218,21 @@ def resume_task(root, session_id, force=False, live_guard=None):
             and tree_value.get("task_id") not in (None, mode.get("task_id"))
         ):
             raise ResumeError("tree belongs to another task")
+        owner = mode.get("session_id")
+        if owner == session_id:
+            return {"resumed": False, "mode": mode, "previous_session": owner}
+        if owner and not force:
+            raise ResumeError(
+                "active task belongs to another session; pass --force"
+            )
+        if live_guard is not None and mode.get("kind") == "tree":
+            live = live_guard()
+            if live:
+                raise ResumeError(
+                    "live workers are still running (%s); stop the old "
+                    "session or pass --allow-live-workers"
+                    % ", ".join(str(item) for item in live)
+                )
         mode["session_id"] = session_id
         mode["active"] = True
         write_mode(root, mode)
