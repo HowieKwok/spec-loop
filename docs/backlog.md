@@ -34,6 +34,7 @@
 - 新增 `resume --force`：只切换 owner 会话，保留全部任务产物，不归档、不新建 task。
 - 同 owner no-op、ownerless 自动绑定、inactive 拒绝、跨 owner 无 force 拒绝。
 - 树任务 resume 后自动 reclaim 过期 running 节点并清理旧 agent ownership；live worker 默认阻断，需显式 `--allow-live-workers`。
+- live 探测与 owner 切换同锁；无 tree.json 跳过 reclaim；reclaim 异常保留部分成功输出；损坏 JSON 抛 ResumeError。
 - SessionStart 跨会话提示改为 resume 续跑或 arm --takeover 新建。
 
 ## 待处理

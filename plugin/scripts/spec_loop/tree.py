@@ -592,6 +592,30 @@ def _lease_expired(entry, node, now):
     return deadline is None or now > deadline
 
 
+def live_workers(root):
+    """返回仍持有有效租约的 running 节点 id；只读。"""
+    value = state.read_json(root, state.TREE)
+    if not isinstance(value, dict):
+        return []
+    nodes = {
+        node.get("id"): node
+        for node in value.get("nodes") or []
+        if isinstance(node, dict) and node.get("id")
+    }
+    now = time.time()
+    live = []
+    for entry in value.get("dispatch_queue") or []:
+        if not isinstance(entry, dict) or entry.get("status") != "running":
+            continue
+        node = nodes.get(entry.get("node_id"))
+        if not node or node.get("status") != "running":
+            continue
+        deadline = lease_deadline(entry, node)
+        if deadline is not None and now <= deadline:
+            live.append(str(node.get("id")))
+    return sorted(set(live))
+
+
 def _purge_ownership(root, agents):
     if not agents:
         return

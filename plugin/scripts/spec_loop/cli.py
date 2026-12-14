@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from pathlib import Path
 
 from . import bundle as bundle_mod
@@ -108,54 +107,36 @@ def cmd_off(args, env, stdout):
     return 0
 
 
-def _live_workers(root):
-    value = state.read_json(root, state.TREE)
-    if not isinstance(value, dict):
-        return []
-    nodes = {
-        node.get("id"): node
-        for node in value.get("nodes") or []
-        if isinstance(node, dict) and node.get("id")
-    }
-    now = time.time()
-    live = []
-    for entry in value.get("dispatch_queue") or []:
-        if not isinstance(entry, dict) or entry.get("status") != "running":
-            continue
-        node = nodes.get(entry.get("node_id"))
-        if not node or node.get("status") != "running":
-            continue
-        deadline = tree_mod.lease_deadline(entry, node)
-        if deadline is not None and now <= deadline:
-            live.append(str(node.get("id")))
-    return sorted(set(live))
-
-
 def cmd_resume(args, env, stdout):
     root = _project(args.cwd or os.getcwd())
     session = args.session or env.get("CLAUDE_CODE_SESSION_ID")
-    mode = state.read_mode(root)
-    if (
-        isinstance(mode, dict)
-        and mode.get("active") is True
-        and mode.get("kind") == "tree"
-        and mode.get("session_id") != session
-        and not args.allow_live_workers
-    ):
-        live = _live_workers(root)
-        if live:
-            raise CliError(
-                "live workers are still running (%s); stop the old session "
-                "or pass --allow-live-workers" % ", ".join(live)
-            )
-    result = state.resume_task(root, session, force=args.force)
+    # live 探测必须在 resume 的 state 锁内执行，避免检查与切换之间的 claim 竞态。
+    guard = (
+        None
+        if args.allow_live_workers
+        else (lambda: tree_mod.live_workers(root))
+    )
+    result = state.resume_task(
+        root, session, force=args.force, live_guard=guard
+    )
     mode = result["mode"]
     reclaim = None
     if mode.get("kind") == "tree":
-        try:
-            reclaim = tree_mod.reclaim(root, session_id=session)
-        except ValueError as exc:
-            reclaim = {"error": str(exc)}
+        tree_path = paths.state_dir(root) / state.TREE
+        if not tree_path.is_file():
+            reclaim = {
+                "reclaimed": [],
+                "agents": [],
+                "count": 0,
+                "skipped": "tree.json not found",
+            }
+        else:
+            try:
+                reclaim = tree_mod.reclaim(root, session_id=session)
+            except Exception as exc:
+                reclaim = {
+                    "error": "%s: %s" % (type(exc).__name__, exc)
+                }
     payload = {
         "resumed": result["resumed"],
         "task_id": mode.get("task_id"),
@@ -178,10 +159,16 @@ def cmd_resume(args, env, stdout):
             )
         )
         if reclaim is not None:
-            stdout.write(
-                "reclaimed: %s\n"
-                % (", ".join(reclaim.get("reclaimed") or []) or "(none)")
-            )
+            if reclaim.get("skipped"):
+                stdout.write("reclaim skipped: %s\n" % reclaim["skipped"])
+            else:
+                stdout.write(
+                    "reclaimed: %s\n"
+                    % (
+                        ", ".join(reclaim.get("reclaimed") or [])
+                        or "(none)"
+                    )
+                )
             if reclaim.get("error"):
                 stdout.write("reclaim error: %s\n" % reclaim["error"])
         stdout.flush()

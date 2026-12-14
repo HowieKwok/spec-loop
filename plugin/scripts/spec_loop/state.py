@@ -165,7 +165,21 @@ class ResumeError(ValueError):
     pass
 
 
-def resume_task(root, session_id, force=False):
+def _read_existing_json(root, name):
+    """缺失返回 None；存在但损坏或非对象时抛 ResumeError。"""
+    path = Path(store(root).path(name))
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ResumeError("%s is corrupt: %s" % (name, exc))
+    if not isinstance(value, dict):
+        raise ResumeError("%s is not an object" % name)
+    return value
+
+
+def resume_task(root, session_id, force=False, live_guard=None):
     """只切换 owner 会话，保留全部任务产物；不归档、不新建 task。"""
     if not isinstance(session_id, str) or not session_id.strip():
         raise ResumeError("resume requires a session id")
@@ -198,13 +212,21 @@ def resume_task(root, session_id, force=False):
             raise ResumeError(
                 "active task belongs to another session; pass --force"
             )
-        contract = read_contract(root)
+        if live_guard is not None:
+            live = live_guard()
+            if live:
+                raise ResumeError(
+                    "live workers are still running (%s); stop the old "
+                    "session or pass --allow-live-workers"
+                    % ", ".join(str(item) for item in live)
+                )
+        contract = _read_existing_json(root, CONTRACT)
         if (
             isinstance(contract, dict)
             and contract.get("task_id") not in (None, mode.get("task_id"))
         ):
             raise ResumeError("contract belongs to another task")
-        tree_value = read_json(root, TREE)
+        tree_value = _read_existing_json(root, TREE)
         if (
             isinstance(tree_value, dict)
             and tree_value.get("task_id") not in (None, mode.get("task_id"))
