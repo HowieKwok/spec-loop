@@ -1,6 +1,7 @@
 """P2b2 task-tree：tree.json/audit.json 与确定性审计。"""
 
 import hashlib
+import math
 import shutil
 import time
 from pathlib import Path
@@ -11,6 +12,8 @@ from .mode import is_active
 MAX_DEPTH = 3
 MAX_CHILDREN = 8
 MAX_NODES = 20
+LEASE_SECONDS = 15 * 60
+MAX_ATTEMPTS = 3
 STATUSES = ("pending", "running", "done", "failed", "blocked")
 
 
@@ -554,6 +557,191 @@ def audit(root, session_id=None):
     return audit_value
 
 
+def _attempts(node):
+    try:
+        return int((node or {}).get("attempts") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _lease_expired(entry, node, now):
+    entry = entry if isinstance(entry, dict) else {}
+    node = node if isinstance(node, dict) else {}
+    lease = node.get("lease_expires_at")
+    if type(lease) not in (int, float):
+        lease = entry.get("lease_expires_at")
+    if type(lease) not in (int, float):
+        claimed = entry.get("claimed_at")
+        if type(claimed) in (int, float):
+            lease = claimed + LEASE_SECONDS
+    try:
+        return (
+            type(lease) in (int, float)
+            and math.isfinite(float(lease))
+            and now > float(lease)
+        )
+    except (OverflowError, ValueError):
+        return False
+
+
+def _purge_ownership(root, agents):
+    if not agents:
+        return
+    ownership = state.read_json(root, "ownership.json")
+    if not isinstance(ownership, dict):
+        return
+    changed = False
+    for agent in agents:
+        if agent in ownership:
+            del ownership[agent]
+            changed = True
+    if changed:
+        state.store(root).write("ownership.json", ownership)
+
+
+def _reclaim_expired(tree, now):
+    reclaimed = []
+    nodes = {
+        node.get("id"): node
+        for node in (tree or {}).get("nodes") or []
+        if isinstance(node, dict) and node.get("id")
+    }
+    queue = (tree or {}).get("dispatch_queue")
+    if not isinstance(queue, list):
+        queue = []
+    active = set()
+    for entry in queue:
+        if not isinstance(entry, dict) or entry.get("status") != "running":
+            continue
+        node = nodes.get(entry.get("node_id"))
+        if not node or node.get("status") != "running":
+            continue
+        active.add(node.get("id"))
+        if not _lease_expired(entry, node, now):
+            continue
+        agent = entry.get("agent_id")
+        reclaimed.append(
+            {
+                "node_id": node.get("id"),
+                "agent_id": str(agent) if agent else None,
+            }
+        )
+        node["status"] = "pending"
+        node.pop("lease_expires_at", None)
+        node["reclaims"] = int(node.get("reclaims") or 0) + 1
+        entry["status"] = "pending"
+        for key in ("agent_id", "claimed_at", "lease_expires_at", "finished_at"):
+            entry.pop(key, None)
+    # 损坏状态兜底：running 节点没有对应的 running entry。
+    for node_id, node in nodes.items():
+        if node.get("status") != "running" or node_id in active:
+            continue
+        if not _lease_expired(None, node, now):
+            continue
+        reclaimed.append({"node_id": node_id, "agent_id": None})
+        node["status"] = "pending"
+        node.pop("lease_expires_at", None)
+        node["reclaims"] = int(node.get("reclaims") or 0) + 1
+    return reclaimed
+
+
+def refresh_lease(root, node_id, agent_id):
+    """当前绑定的 worker 在租约仍有效时续租；过期租约不得复活。"""
+    value = state.read_json(root, state.TREE)
+    node = node_by_id(value, node_id)
+    if not node or node.get("status") != "running":
+        return False
+    queue = value.get("dispatch_queue")
+    entry = next(
+        (
+            item
+            for item in queue or []
+            if isinstance(item, dict)
+            and item.get("node_id") == node_id
+            and item.get("agent_id") == agent_id
+            and item.get("status") == "running"
+        ),
+        None,
+    )
+    if not entry:
+        return False
+    now = time.time()
+    lease = node.get("lease_expires_at")
+    if "lease_expires_at" in node:
+        # 明确写过租约后，过期就是过期，不能回退到 claimed_at 复活。
+        try:
+            valid = (
+                type(lease) in (int, float)
+                and math.isfinite(float(lease))
+                and now <= float(lease)
+            )
+        except (OverflowError, ValueError):
+            valid = False
+    else:
+        claimed = entry.get("claimed_at")
+        try:
+            valid = (
+                type(claimed) in (int, float)
+                and math.isfinite(float(claimed))
+                and now <= float(claimed) + LEASE_SECONDS
+            )
+        except (OverflowError, ValueError):
+            valid = False
+    if not valid:
+        return False
+    node["lease_expires_at"] = now + LEASE_SECONDS
+    entry["lease_expires_at"] = node["lease_expires_at"]
+    value["updated_at"] = now
+    value["revision"] = int(value.get("revision") or 0) + 1
+    state.store(root).write(state.TREE, value)
+    return True
+
+
+def attach_late_evidence(root, node_id, evidence_id, event_time):
+    """终态节点在 claim 窗口内的迟到 edit 证据幂等回绑。"""
+    if type(event_time) not in (int, float):
+        return False
+    try:
+        if not math.isfinite(float(event_time)):
+            return False
+    except (OverflowError, ValueError):
+        return False
+    value = state.read_json(root, state.TREE)
+    node = node_by_id(value, node_id)
+    if not node or node.get("status") not in ("done", "blocked", "failed"):
+        return False
+    entry = next(
+        (
+            item
+            for item in value.get("dispatch_queue") or []
+            if isinstance(item, dict) and item.get("node_id") == node_id
+        ),
+        None,
+    )
+    if not entry:
+        return False
+    claimed_at = entry.get("claimed_at")
+    finished_at = entry.get("finished_at")
+    if type(claimed_at) not in (int, float) or type(finished_at) not in (
+        int,
+        float,
+    ):
+        return False
+    if not (float(claimed_at) <= float(event_time) <= float(finished_at)):
+        return False
+    ids = node.get("evidence_ids")
+    if not isinstance(ids, list):
+        ids = []
+    if evidence_id in ids:
+        return False
+    ids.append(str(evidence_id))
+    node["evidence_ids"] = sorted(set(ids))
+    value["updated_at"] = time.time()
+    value["revision"] = int(value.get("revision") or 0) + 1
+    state.store(root).write(state.TREE, value)
+    return True
+
+
 def status(root):
     mode = state.read_mode(root) or {}
     tree = state.read_json(root, state.TREE) or {}
@@ -571,6 +759,32 @@ def status(root):
     semantic_stale = semantic.get("stale") if semantic else None
     if semantic and tree_hash and semantic.get("tree_sha256") != tree_hash:
         semantic_stale = True
+    now = time.time()
+    lease_expired = []
+    attempts_exhausted = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        if node.get("status") == "running":
+            entry = next(
+                (
+                    item
+                    for item in tree.get("dispatch_queue") or []
+                    if isinstance(item, dict)
+                    and item.get("node_id") == node.get("id")
+                ),
+                None,
+            )
+            if _lease_expired(entry, node, now):
+                lease_expired.append(node.get("id"))
+        if (
+            node.get("status") == "blocked"
+            and node.get("blocked_reason") == "attempts exhausted"
+        ) or (
+            node.get("status") == "pending"
+            and _attempts(node) >= MAX_ATTEMPTS
+        ):
+            attempts_exhausted.append(node.get("id"))
     return {
         "active": bool(
             mode
@@ -587,6 +801,8 @@ def status(root):
         "semantic_tree_sha256": semantic.get("tree_sha256"),
         "semantic_required": mode.get("kind") == "tree",
         "blocked": dependency_blockers(tree),
+        "lease_expired": sorted(str(item) for item in lease_expired),
+        "attempts_exhausted": sorted(str(item) for item in attempts_exhausted),
     }
 
 
@@ -740,6 +956,7 @@ def first_pending(tree, agent_id=None):
             if (
                 node
                 and node.get("status") == "pending"
+                and _attempts(node) < MAX_ATTEMPTS
                 and _dependencies_done(tree, node.get("id"))
             ):
                 return node
@@ -747,6 +964,7 @@ def first_pending(tree, agent_id=None):
         if (
             isinstance(node, dict)
             and node.get("status") == "pending"
+            and _attempts(node) < MAX_ATTEMPTS
             and _dependencies_done(tree, node.get("id"))
         ):
             return node
@@ -758,11 +976,45 @@ def claim(root, agent_id):
     value = state.read_json(root, state.TREE)
     if not value:
         return None
+    now = time.time()
+    reclaimed = _reclaim_expired(value, now)
+    reclaimed_agents = [
+        item["agent_id"] for item in reclaimed if item.get("agent_id")
+    ]
+    capped = False
+    for node in value.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        if (
+            node.get("status") == "pending"
+            and _attempts(node) >= MAX_ATTEMPTS
+        ):
+            node["status"] = "blocked"
+            node["blocked_reason"] = "attempts exhausted"
+            capped = True
     node = first_pending(value, agent_id)
     if not node:
+        if reclaimed or capped:
+            value["updated_at"] = now
+            value["revision"] = int(value.get("revision") or 0) + 1
+            state.store(root).write(state.TREE, value)
+            _purge_ownership(root, reclaimed_agents)
+        return None
+    if (
+        node.get("status") != "running"
+        and _attempts(node) >= MAX_ATTEMPTS
+    ):
+        node["status"] = "blocked"
+        node["blocked_reason"] = "attempts exhausted"
+        value["updated_at"] = now
+        value["revision"] = int(value.get("revision") or 0) + 1
+        state.store(root).write(state.TREE, value)
+        _purge_ownership(root, reclaimed_agents)
         return None
     node["status"] = "running"
-    node["attempts"] = int(node.get("attempts") or 0) + 1
+    node.pop("blocked_reason", None)
+    node["attempts"] = _attempts(node) + 1
+    node["lease_expires_at"] = now + LEASE_SECONDS
     queue = value.get("dispatch_queue")
     if not isinstance(queue, list):
         queue = []
@@ -777,10 +1029,18 @@ def claim(root, agent_id):
     for item in queue:
         if isinstance(item, dict) and item.get("node_id") == node["id"]:
             item.pop("finished_at", None)
-    entry.update({"agent_id": agent_id, "status": "running", "claimed_at": time.time()})
-    value["updated_at"] = time.time()
+    entry.update(
+        {
+            "agent_id": agent_id,
+            "status": "running",
+            "claimed_at": now,
+            "lease_expires_at": node["lease_expires_at"],
+        }
+    )
+    value["updated_at"] = now
     value["revision"] = int(value.get("revision") or 0) + 1
     state.store(root).write(state.TREE, value)
+    _purge_ownership(root, reclaimed_agents)
     return node
 
 
@@ -794,6 +1054,7 @@ def finish(root, agent_id, status):
     if not node:
         return None
     node["status"] = status
+    node.pop("lease_expires_at", None)
     # 同步派发队列终态，避免节点 done 后队列仍显示 running。
     queue = value.get("dispatch_queue")
     claimed_at = None
@@ -808,6 +1069,7 @@ def finish(root, agent_id, status):
             ):
                 claimed_at = entry["claimed_at"]
             entry["status"] = status
+            entry.pop("lease_expires_at", None)
             # 重复 SubagentStop 时保留首次完成时间。
             entry.setdefault("finished_at", time.time())
     # 只绑定本次认领之后的证据，避免返工节点复用旧 pass 证据。
@@ -828,6 +1090,36 @@ def finish(root, agent_id, status):
     value["revision"] = int(value.get("revision") or 0) + 1
     state.store(root).write(state.TREE, value)
     return node
+
+
+def reclaim(root, session_id=None):
+    """回收租约过期的 running 节点；调用方不需要持锁。"""
+    mode = _active(root, session_id)
+    if mode.get("kind") != "tree":
+        raise TreeError("active task is not a tree task")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise TreeError("state is busy; retry")
+        mode = _active(root, session_id)
+        value = state.read_json(root, state.TREE)
+        if not value:
+            raise TreeError("tree.json not found")
+        if value.get("task_id") != mode.get("task_id"):
+            raise TreeError("tree belongs to another task")
+        now = time.time()
+        entries = _reclaim_expired(value, now)
+        nodes = sorted(
+            {str(item["node_id"]) for item in entries if item.get("node_id")}
+        )
+        agents = sorted(
+            {item["agent_id"] for item in entries if item.get("agent_id")}
+        )
+        if nodes:
+            value["updated_at"] = now
+            value["revision"] = int(value.get("revision") or 0) + 1
+            state.store(root).write(state.TREE, value)
+            _purge_ownership(root, agents)
+        return {"reclaimed": nodes, "agents": agents, "count": len(nodes)}
 
 
 def merge_audit(root, agent_id, result, message):

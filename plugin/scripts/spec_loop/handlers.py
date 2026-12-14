@@ -447,6 +447,18 @@ def _worker_node(payload, root, mode):
         claimed_ok = False
     if entry is None or entry.get("status") != "running" or not claimed_ok:
         return None, "worker 绑定未处于 running"
+    if "lease_expires_at" in node:
+        lease = node.get("lease_expires_at")
+        try:
+            lease_ok = (
+                type(lease) in (int, float)
+                and math.isfinite(float(lease))
+                and time.time() <= float(lease)
+            )
+        except (OverflowError, ValueError):
+            lease_ok = False
+        if not lease_ok:
+            return None, "节点租约无效或已过期"
     paths = node.get("allowed_paths")
     if (
         not isinstance(paths, list)
@@ -741,6 +753,31 @@ def _node_for_agent(root, agent_id):
     return tree.binding_node(value, agent_id)
 
 
+def _current_worker_binding(root, agent_id, node_id):
+    """冻结的节点归属仍是该 agent 的当前绑定。"""
+    if not agent_id or not node_id:
+        return False
+    value = state.read_json(root, state.TREE)
+    if tree.binding_node(value, agent_id) != node_id:
+        return False
+    return any(
+        isinstance(item, dict)
+        and item.get("node_id") == node_id
+        and item.get("agent_id") == agent_id
+        for item in value.get("dispatch_queue") or []
+    )
+
+
+def _event_timestamp(payload):
+    value = payload.get("_spec_loop_event_time")
+    if type(value) not in (int, float):
+        return time.time()
+    try:
+        return float(value) if math.isfinite(float(value)) else time.time()
+    except (OverflowError, ValueError):
+        return time.time()
+
+
 def _record_edit(root, payload):
     contract_value = state.read_contract(root)
     if not contract_value or not contract_value.get("confirmed_at"):
@@ -752,7 +789,11 @@ def _record_edit(root, payload):
         return
     fp = _fp(root, payload)
     agent_id = payload.get("agent_id")
-    node_id = _node_for_agent(root, agent_id)
+    event_time = _event_timestamp(payload)
+    if "_spec_loop_node_id" in payload:
+        node_id = payload.get("_spec_loop_node_id")
+    else:
+        node_id = _node_for_agent(root, agent_id)
     item = {
         "id": evidence.new_id("edit"),
         "kind": "edit",
@@ -766,9 +807,16 @@ def _record_edit(root, payload):
         "output_file": None,
         "agent_id": agent_id,
         "node_id": node_id,
-        "timestamp": time.time(),
+        "timestamp": event_time,
     }
     evidence.record(root, item)
+    current = _current_worker_binding(root, agent_id, node_id)
+    if node_id:
+        if current:
+            tree.refresh_lease(root, node_id, agent_id)
+        tree.attach_late_evidence(root, node_id, item["id"], event_time)
+    if node_id and not current:
+        return
     key = _actor_key(payload)
     ownership = state.read_json(root, "ownership.json")
     if not isinstance(ownership, dict):
@@ -806,6 +854,11 @@ def _record_test(root, payload, failure):
         output = str(response.get("stdout") or "") + str(response.get("stderr") or "")
     evidence_id = evidence.new_id("test")
     output_file = evidence.write_log(root, evidence_id, output)
+    event_time = _event_timestamp(payload)
+    if "_spec_loop_node_id" in payload:
+        node_id = payload.get("_spec_loop_node_id")
+    else:
+        node_id = _node_for_agent(root, payload.get("agent_id"))
     item = {
         "id": evidence_id,
         "kind": "test",
@@ -818,8 +871,8 @@ def _record_test(root, payload, failure):
         "output_summary": evidence.output_excerpt(output),
         "output_file": output_file,
         "agent_id": payload.get("agent_id"),
-        "node_id": _node_for_agent(root, payload.get("agent_id")),
-        "timestamp": time.time(),
+        "node_id": node_id,
+        "timestamp": event_time,
     }
     evidence.record(root, item)
 
@@ -1122,6 +1175,15 @@ def freeze(payload, env=None):
     value = _queue_safe(payload, root, mode)
     if value.get("_spec_loop_skip_queue"):
         return value
+    # 事件时间与节点归属必须在事件发生时冻结，不能在排空时再取。
+    value["_spec_loop_event_time"] = time.time()
+    node_id = None
+    agent_id = payload.get("agent_id")
+    if agent_id:
+        node_id = tree.binding_node(
+            state.read_json(root, state.TREE), agent_id
+        )
+    value["_spec_loop_node_id"] = node_id
     try:
         fp = fingerprint.code_fingerprint(root)
         value["_spec_loop_frozen"] = {

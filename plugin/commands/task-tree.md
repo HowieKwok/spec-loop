@@ -48,6 +48,8 @@ disable-model-invocation: true
 - 按 `dispatch_queue` 顺序并行启动 `spec-loop:tree-worker`；非锁超时时 SubagentStart 会自动认领 pending 节点并注入节点与 `allowed_paths`。CLI 只认领 edges 入边源节点全部 done 的节点；依赖未完成时返回“无待派发节点”。
 - 每批 worker 启动后、下一批派发前，只读 `tree.json` 的 `dispatch_queue`，核对刚派发节点已变为 `status=running` 且 `agent_id`、`claimed_at` 非空；最后一批派发后也要核对。节点仍是 pending 或没有绑定时，说明认领失败，停止后续派发并人工处理。
 - 检查 `~/.claude/spec-loop/errors.log` 在本次派发时间段内是否新增 `LOCK_TIMEOUT`；只看新增记录，不要被历史或其他项目的记录误判。
+- 认领会写 15 分钟租约。`tree status --json` 的 `lease_expired` 列出过期 running 节点；先 `$SL tree reclaim` 回收，再重新派发。回收会清除旧 agent 绑定与 ownership。
+- `attempts` 上限为 3。节点达到上限会被标记 `blocked` / `attempts exhausted`；`tree status --json` 的 `attempts_exhausted` 可见，不要继续重试，改树或升级。
 - 不要手工改树状态或给 worker 指定越界路径。同一路径已被其他 worker 或主会话修改时，worker 编辑会被拒绝；停止并升级。
 - worker 只有文件编辑与只读工具，没有 Bash，不运行测试命令；done 节点的证据来自 Hook 自动记录的编辑证据，SubagentStop 会把它绑定到节点。
 - worker 末行必须是：
@@ -60,7 +62,7 @@ NODE_STATUS: done|blocked|failed
 
 ## 5. 整树交付
 
-1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。`tree audit` 与 gate 会拦截非终态节点，但交付前仍要逐节点读 `tree.json` 确认 `status=done`。
+1. 所有节点 done 后，主会话执行契约 `test_commands`，补齐整树测试证据。`tree audit` 与 gate 会拦截非终态节点，但交付前仍要逐节点读 `tree.json` 确认 `status=done`。若 `lease_expired` 非空，先 `$SL tree reclaim` 并重新派发，再进入交付。
 2. 重跑 `$SL tree audit`，让确定性检查与 done 证据对应最终树；再启动 `spec-loop:tree-auditor` 做语义审计。审计者只读，末行 `AUDIT: PASS|FAIL`；FAIL 时修树并重新 audit/复审，不要 `tree close`。
 3. 在 `kind=tree` 时完成 bundle、独立审查、gate 与 report；gate 的 tree 检查要求 audit 的树哈希与当前树一致，并要求 `audit.semantic` 为同树 PASS、`stale=False`；report 会读取节点状态。
 4. `$SL tree close` 会在持有状态锁时重跑 gate；gate 未通过则拒绝关闭。通过后归档新鲜 gate/tree/audit，并把任务 kind 改回 change。放弃树任务用 `$SL off` 或 `$SL clean --yes --force`，不要用 close 绕过门禁。
@@ -71,5 +73,6 @@ NODE_STATUS: done|blocked|failed
 - 状态只走 CLI；不手写 `tree.json`、`audit.json`、`mode.json`。
 - 节点只改自身 `allowed_paths`，且必须在契约范围内；需要越界时暂停并征求用户。
 - 存在 pending/running/failed/blocked 节点时 `tree audit` 与 gate 会失败；不得关闭或宣称完成，仍需人工核对 `tree.json`。
+- 租约过期用 `tree reclaim` 回收；attempts 达上限即升级，不要绕过门禁。
 - 不 commit、不 push；提交由用户手动完成。
 - 树任务的 bundle 已拼入节点摘要与 covers；reviewer 仍看不到未变更调用方与运行时行为，交付说明要列出人工核对项。

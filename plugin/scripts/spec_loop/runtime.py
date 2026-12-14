@@ -22,8 +22,8 @@ WAITS = {
 DRAINS = {
     "PostToolUse": 5.0,
     "PostToolUseFailure": 5.0,
-    "SubagentStop": 2.0,
-    "Stop": 2.0,
+    "SubagentStop": 4.0,
+    "Stop": 6.0,
 }
 TIMEOUTS = {
     "SessionStart": 10.0,
@@ -58,6 +58,29 @@ def _timed_out(payload, env, handler, event):
     enriched["_spec_loop_lock_timeout"] = True
     out = handler(enriched) or {}
     return out if isinstance(out, dict) else {}
+
+
+def _drain_with_budget(queue_dir, handler, budget, env, event, log=True):
+    drain(
+        queue_dir,
+        handler,
+        budget=budget,
+        on_error=lambda: record_error(env),
+    )
+    if not log:
+        return
+    try:
+        remaining = sum(
+            1
+            for name in os.listdir(queue_dir)
+            if name.endswith(".json")
+        )
+    except OSError:
+        remaining = 0
+    if remaining:
+        record_error(
+            env, "DRAIN_BUDGET %s remaining=%d\n" % (event, remaining)
+        )
 
 
 def process(payload, env, handler=None, freeze=None):
@@ -95,11 +118,20 @@ def process(payload, env, handler=None, freeze=None):
                     return {}
                 record_error(env, "spec-loop: enqueue failed\n")
                 return {}
-            drain(queue_dir, handler, budget=DRAINS.get(event, 5.0), on_error=lambda: record_error(env))
+            _drain_with_budget(
+                queue_dir,
+                handler,
+                DRAINS.get(event, 5.0),
+                env,
+                event,
+                log=False,
+            )
             try:
                 out = handler(payload) or {}
             finally:
-                drain(queue_dir, handler, budget=DRAINS.get(event, 5.0), on_error=lambda: record_error(env))
+                _drain_with_budget(
+                    queue_dir, handler, DRAINS.get(event, 5.0), env, event
+                )
             return out if isinstance(out, dict) else {}
 
     if event in ("SubagentStop", "Stop"):
@@ -109,11 +141,20 @@ def process(payload, env, handler=None, freeze=None):
                     return _timed_out(payload, env, handler, event)
                 record_error(env, "LOCK_TIMEOUT %s\n" % event)
                 return {}
-            drain(queue_dir, handler, budget=DRAINS.get(event, 2.0), on_error=lambda: record_error(env))
+            _drain_with_budget(
+                queue_dir,
+                handler,
+                DRAINS.get(event, 2.0),
+                env,
+                event,
+                log=False,
+            )
             try:
                 out = handler(payload) or {}
             finally:
-                drain(queue_dir, handler, budget=DRAINS.get(event, 2.0), on_error=lambda: record_error(env))
+                _drain_with_budget(
+                    queue_dir, handler, DRAINS.get(event, 2.0), env, event
+                )
             return out if isinstance(out, dict) else {}
 
     if event in ("SessionStart", "SubagentStart"):

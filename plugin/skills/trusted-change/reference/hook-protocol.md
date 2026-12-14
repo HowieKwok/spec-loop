@@ -37,6 +37,9 @@
 - 树任务的 bundle 拼入节点摘要、covers 与 audit 结果，不占 diff/未跟踪/上下文预算。
 - `tree.claim` 只选择 edges 入边源节点全部 done 的 pending 节点；依赖未完成时 SubagentStart 返回“无待派发节点”，并列出 `tree status` 的 `blocked` 节点与阻塞源。源 blocked/failed 时下游不会认领。损坏的 edges（非列表、显式 null、边非对象、缺/空/非字符串 `from` 或 `to`、悬空 `from`/`to`）按全树 fail-closed 处理：任一损坏边都会让所有 pending 节点不可认领，直到修复 tree.json；status 显示 `<invalid edge(s)>`，`blocked` 条目含 `blocked_sources`。损坏边提示为“树数据损坏，修复 tree.json 或升级”。
 - `PreToolUse` 编辑时，worker 必须已绑定一个 running 节点，且写入路径同时在节点 `allowed_paths` 与契约 `allowed_paths` 内；未绑定、节点非 running、任务类型不符或越界一律拒绝。绑定通过后，worker 不得写其他执行者已在 `ownership.json` 中记录的路径；自己拥有的路径与主会话编辑仍允许。多 owner 时当前 worker 在集合中即允许；worker 必须有 `agent_id` 才能写入，无 `agent_id` 的 `worker` ownership key 只用于历史记录，PreToolUse 不再放行；ownership.json 损坏按 fail-closed 拒绝。ownership 是第二道防线，并发首次编辑仍有短暂窗口；节点范围互斥才是主保证。
+- `freeze` 在事件发生时记录 `_spec_loop_event_time` 与 `_spec_loop_node_id`；队列延迟排空不会把证据时间改成排空时间，也不会按排空时的绑定重新归属。
+- `SubagentStop` 与 `Stop` 的排空预算为 4s/6s，仍满足 hook timeout 不变式。终态节点在 claim 窗口内的迟到 edit 证据会幂等回绑到 `evidence_ids`；窗口外或非终态节点忽略。
+- `tree.claim` 写 15 分钟租约；`tree reclaim` 回收过期 running 节点并清除旧 agent 绑定与 ownership；活跃租约不会被抢。`attempts` 上限为 3，超限节点标记 `blocked` / `attempts exhausted`；`tree status --json` 暴露 `lease_expired` 与 `attempts_exhausted`。
 
 ## Hook 矩阵
 

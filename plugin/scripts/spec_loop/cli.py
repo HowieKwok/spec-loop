@@ -378,6 +378,32 @@ def cmd_tree_status(args, env, stdout):
                     ", ".join(str(x) for x in item.get("waiting_for") or []),
                 )
             )
+        if result.get("lease_expired"):
+            stdout.write(
+                "lease_expired: %s\n"
+                % ", ".join(str(x) for x in result["lease_expired"])
+            )
+        if result.get("attempts_exhausted"):
+            stdout.write(
+                "attempts_exhausted: %s\n"
+                % ", ".join(str(x) for x in result["attempts_exhausted"])
+            )
+        stdout.flush()
+    return 0
+
+
+def cmd_tree_reclaim(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = tree_mod.reclaim(
+        root, session_id=env.get("CLAUDE_CODE_SESSION_ID")
+    )
+    if args.json:
+        _print(stdout, result)
+    else:
+        stdout.write(
+            "reclaimed: %s\n"
+            % (", ".join(result.get("reclaimed") or []) or "(none)")
+        )
         stdout.flush()
     return 0
 
@@ -509,6 +535,9 @@ def build_parser():
     taudit = tsub.add_parser("audit")
     taudit.add_argument("--json", action="store_true")
     taudit.set_defaults(func=cmd_tree_audit)
+    treclaim = tsub.add_parser("reclaim")
+    treclaim.add_argument("--json", action="store_true")
+    treclaim.set_defaults(func=cmd_tree_reclaim)
     tclose = tsub.add_parser("close")
     tclose.add_argument("--json", action="store_true")
     tclose.set_defaults(func=cmd_tree_close)

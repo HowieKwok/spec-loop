@@ -40,6 +40,11 @@
 - `tree status` 的 semantic stale 同时比较当前树哈希；worker 绑定拒绝 bool/非有限 `claimed_at`。
 - `merge_audit` 的 findings 去重；hook-protocol 与 methodology 补充 no-agent_id worker 与子集容器限制。
 - 新增表亲路径重叠、锁超时 worker、审查原文、semantic stale 与 claimed_at 边界用例。
+- `freeze` 在事件发生时记录 `_spec_loop_event_time` 与 `_spec_loop_node_id`；队列延迟排空不再改时间或重归属。
+- `SubagentStop`/`Stop` 排空预算提高到 4s/6s，仍满足 hook timeout 不变式。
+- 终态节点在 claim 窗口内的迟到 edit 证据幂等回绑到 `evidence_ids`；窗口外忽略。
+- `tree.claim` 写 15 分钟租约；新增 `tree reclaim` 回收过期 running 节点并清除旧 agent 绑定与 ownership。
+- `attempts` 上限为 3，超限节点标记 blocked/attempts exhausted；`tree status --json` 暴露 `lease_expired` 与 `attempts_exhausted`。
 
 ### Tests
 
@@ -61,6 +66,7 @@
 - 新增 close 删除回滚与内容一致、依赖环/边缺失/多根重叠、merge_audit checks 保留与 legacy audit 回退断言。
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 - 新增 M1 树信任闭环用例：close 拒绝无 gate、真实 gate + semantic PASS 后 close、semantic 保留/过期、空 covers、节点越出契约、父子/表亲路径互斥、worker 绑定/越界拒绝、绑定 pending/done 的依赖门禁。
+- 新增 M2a 连续性用例：freeze 事件时间/节点归属、迟到证据回绑与窗口、租约/回收、活跃租约不抢、attempts 上限、CLI reclaim、排空预算。
 
 ## 0.1.0 — 2026-12-12
 

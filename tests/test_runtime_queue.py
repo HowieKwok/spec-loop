@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "plugin" / "scripts"))
 
 from spec_loop import runtime  # noqa: E402
 from spec_loop.paths import state_dir  # noqa: E402
+from spec_loop.queue import enqueue  # noqa: E402
 from spec_loop.store import Store  # noqa: E402
 
 
@@ -261,6 +262,27 @@ class RuntimeQueueTest(unittest.TestCase):
                     )
             self.assertEqual(out["decision"], "block")
             self.assertTrue(seen and seen[0].get("_spec_loop_lock_timeout"))
+
+    def test_drain_budget_exhausted_is_logged(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            state = setup_repo(root)
+            env = {"CLAUDE_PROJECT_DIR": str(root), "SPEC_LOOP_HOME": d}
+            enqueue(
+                str(state / "queue"),
+                {"hook_event_name": "PostToolUse", "n": 1},
+            )
+            seen = []
+            with mock.patch.dict(runtime.DRAINS, {"PostToolUse": 0.0}):
+                runtime.process(
+                    {"hook_event_name": "PostToolUse", "n": 2},
+                    env,
+                    handler=lambda p: seen.append(p["n"]),
+                )
+            self.assertEqual(seen, [2])
+            log = pathlib.Path(d, "errors.log").read_text(encoding="utf-8")
+            self.assertIn("DRAIN_BUDGET", log)
+            self.assertEqual(log.count("DRAIN_BUDGET"), 1)
 
     def test_wait_drain_timeout_invariant(self):
         for event, timeout in runtime.TIMEOUTS.items():

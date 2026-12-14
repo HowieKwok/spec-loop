@@ -15,6 +15,13 @@
 - `tree status` 的 semantic stale 比较当前树哈希；`claimed_at` 拒绝 bool/非有限值。
 - hook-protocol 与 methodology 补充 worker/agent_id 与子集容器限制；表亲重叠用例；findings 去重。
 
+## 已处理（M2a）
+
+- 事件时间与节点归属在 freeze 冻结，队列延迟不再改时间或重归属。
+- SubagentStop/Stop 排空预算提高到 4s/6s。
+- 终态节点在 claim 窗口内的迟到 edit 证据幂等回绑。
+- running 节点租约、`tree reclaim`、attempts 上限 3，status 暴露 `lease_expired`/`attempts_exhausted`。
+
 ## 待处理
 
 ### ownership
@@ -23,11 +30,9 @@
 - PreToolUse 的 ownership 读取是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
 - `ownership.json` 损坏或 owner 值非列表时的提示与测试仍可补强。
 
-### 长任务连续性（M2）
+### 长任务连续性（M2b/M2c）
 
 - `arm --takeover` 会归档旧契约、证据与树，没有保留状态的 resume。
-- running 节点没有租约、超时回收或 attempts 上限。
-- SubagentStop 的队列排空预算有限，证据时间戳在排空时写入；迟到证据可能缺失或错配。
 - SessionStart 只注入一行提示，未包含 stage、树状态与下一步；compact 未实测。
 
 ### 规模与工具（M3）
