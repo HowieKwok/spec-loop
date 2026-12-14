@@ -32,7 +32,7 @@ READONLY_FIRST = frozenset(
 )
 # 受控 CLI 状态操作：只允许单条简单调用，禁止任何 shell 拼接与重定向。
 CLI_COMMANDS = frozenset(
-    {"arm", "off", "clean", "status", "doctor", "contract", "evidence",
+    {"arm", "off", "resume", "clean", "status", "doctor", "contract", "evidence",
      "bundle", "review", "gate", "report", "tree"}
 )
 SHELL_OPERATORS = (";", "&&", "||", "|", "&", ">", "<", "`", "$(", "#")
@@ -506,7 +506,7 @@ def _session_start(payload, env):
     if mode.get("active") is True and _same_project(mode, root):
         return _context(
             "SessionStart",
-            "有活跃 spec-loop 任务属于另一会话；需接管请运行 spec-loop arm --takeover。",
+            "有活跃 spec-loop 任务属于另一会话；确认无并发写入后可运行 spec-loop resume --force 续跑；要新建任务请用 spec-loop arm --takeover。",
         )
     return {}
 

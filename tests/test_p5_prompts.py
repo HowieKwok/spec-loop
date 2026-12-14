@@ -43,6 +43,7 @@ class CommandTest(unittest.TestCase):
         _, body = split_frontmatter(COMMAND)
         for needle in (
             "arm --kind tree",
+            "resume --force",
             "contract init",
             "contract confirm",
             "tree init",

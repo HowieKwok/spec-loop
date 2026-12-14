@@ -29,6 +29,13 @@
 - worker 无当前绑定不写 ownership；reclaim 对 attempts 达上限的节点直接标 blocked；队列目录不可读写入 DRAIN 日志。
 - 补 freeze → reclaim → re-claim → finish → runtime.process 排空用例。
 
+## 已处理（M2b）
+
+- 新增 `resume --force`：只切换 owner 会话，保留全部任务产物，不归档、不新建 task。
+- 同 owner no-op、ownerless 自动绑定、inactive 拒绝、跨 owner 无 force 拒绝。
+- 树任务 resume 后自动 reclaim 过期 running 节点并清理旧 agent ownership；live worker 默认阻断，需显式 `--allow-live-workers`。
+- SessionStart 跨会话提示改为 resume 续跑或 arm --takeover 新建。
+
 ## 待处理
 
 ### ownership
@@ -37,9 +44,8 @@
 - PreToolUse 的 ownership 读取是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
 - `ownership.json` 损坏或 owner 值非列表时的提示与测试仍可补强。
 
-### 长任务连续性（M2b/M2c）
+### 长任务连续性（M2c）
 
-- `arm --takeover` 会归档旧契约、证据与树，没有保留状态的 resume。
 - SessionStart 只注入一行提示，未包含 stage、树状态与下一步；compact 未实测。
 
 ### 规模与工具（M3）

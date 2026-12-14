@@ -165,8 +165,11 @@ stateDiagram-v2
 
 - 同一会话是任务所有者，不受空闲过期影响，避免长任务中途被守卫误判；
 - 其他会话只能看到“任务已被占用”的提示；
-- 只有显式接管才能替换所有者；
+- `resume --force` 可只替换所有者，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；执行前必须确认没有并发写入；
+- `arm --takeover` 是归档旧任务并新建 task，不是续跑；
 - 所有者缺失且未过期时，可以自动绑定当前会话；
+- 树任务 resume 前若仍有 live worker，默认拒绝；用户先停旧会话，或显式确认 `--allow-live-workers`；
+- 树任务 resume 后回收租约过期的 running 节点并清理旧 agent ownership；
 - 锁超时时只注入上下文，不绑定所有者、不写状态。
 
 ### 5.4 停用与清理

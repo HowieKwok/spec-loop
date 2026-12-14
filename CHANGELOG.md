@@ -9,6 +9,7 @@
 - `/spec-loop:preflight` 命令正文：手动触发、只评审方案、不写状态。
 - 技能、代理与命令正文契约测试，锁住 frontmatter、关键段落与 README 无阶段编号。
 - task-tree 命令与 tree-worker/tree-auditor 代理正文：树草案、初始化/审计、并行派发、`NODE_STATUS`/`AUDIT` 契约与整树交付规则。
+- `spec-loop resume --force`：只切换 owner 会话，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；树任务 resume 后自动回收过期节点。存在 live worker 时默认拒绝，需先停旧会话或显式 `--allow-live-workers`。
 
 ### Fixed
 
@@ -45,6 +46,8 @@
 - 终态节点在 claim 窗口内的迟到 edit 证据幂等回绑到 `evidence_ids`；窗口外忽略。
 - `tree.claim` 写 15 分钟租约；新增 `tree reclaim` 回收过期 running 节点并清除旧 agent 绑定与 ownership。
 - `attempts` 上限为 3，超限节点标记 blocked/attempts exhausted；`tree status --json` 暴露 `lease_expired` 与 `attempts_exhausted`。
+- SessionStart 跨会话提示改为 `resume --force` 续跑或 `arm --takeover` 新建；`arm --takeover` 仍归档并新建 task。
+- 同 owner resume 也会 reclaim 过期树节点；resume 成功但 reclaim 失败时返回 1 并显式报告 `reclaim.error`。
 - `Stop`/`SubagentStop`/`PostToolUse`/`PostToolUseFailure` 的 handler 前后两次排空共享同一总预算；`Stop` hook timeout 从 30s 上调到 40s，并把 handler 余量纳入不变式测试。
 - 租约判定统一为 `tree.lease_deadline`：显式非法或非有限租约按已过期回收，缺失租约回退 entry 租约与 `claimed_at+LEASE_SECONDS`；worker PreToolUse 复用同一判定，消除 running 节点卡死。
 - worker 无当前绑定时不再写 `ownership.json`；`tree reclaim` 对 attempts 达上限的节点直接标 `blocked`；队列目录不可读时写入 `DRAIN_BUDGET` 错误日志。
@@ -71,6 +74,7 @@
 - 新增 `stage` 回归用例：同草案重新 init 回到 `contract`、缺 `review_required` 键语义一致、`review.json` 变化后 gate 过期退回 `review`。
 - 新增 M1 树信任闭环用例：close 拒绝无 gate、真实 gate + semantic PASS 后 close、semantic 保留/过期、空 covers、节点越出契约、父子/表亲路径互斥、worker 绑定/越界拒绝、绑定 pending/done 的依赖门禁。
 - 新增 M2a 连续性用例：freeze 事件时间/节点归属、迟到证据回绑与窗口、租约/回收、活跃租约不抢、attempts 上限、CLI reclaim、排空预算。
+- 新增 M2b resume 用例：跨 owner force 校验、同 owner no-op、ownerless 绑定、inactive 拒绝、产物字节不变、无 archive、过期树节点回收、CLI 退出码与 SessionStart 提示。
 
 ## 0.1.0 — 2026-12-12
 

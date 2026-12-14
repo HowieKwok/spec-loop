@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from . import bundle as bundle_mod
@@ -105,6 +106,86 @@ def cmd_off(args, env, stdout):
         state.write_mode(root, mode)
     _print(stdout, {"active": False, "task_id": mode.get("task_id")})
     return 0
+
+
+def _live_workers(root):
+    value = state.read_json(root, state.TREE)
+    if not isinstance(value, dict):
+        return []
+    nodes = {
+        node.get("id"): node
+        for node in value.get("nodes") or []
+        if isinstance(node, dict) and node.get("id")
+    }
+    now = time.time()
+    live = []
+    for entry in value.get("dispatch_queue") or []:
+        if not isinstance(entry, dict) or entry.get("status") != "running":
+            continue
+        node = nodes.get(entry.get("node_id"))
+        if not node or node.get("status") != "running":
+            continue
+        deadline = tree_mod.lease_deadline(entry, node)
+        if deadline is not None and now <= deadline:
+            live.append(str(node.get("id")))
+    return sorted(set(live))
+
+
+def cmd_resume(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    session = args.session or env.get("CLAUDE_CODE_SESSION_ID")
+    mode = state.read_mode(root)
+    if (
+        isinstance(mode, dict)
+        and mode.get("active") is True
+        and mode.get("kind") == "tree"
+        and mode.get("session_id") != session
+        and not args.allow_live_workers
+    ):
+        live = _live_workers(root)
+        if live:
+            raise CliError(
+                "live workers are still running (%s); stop the old session "
+                "or pass --allow-live-workers" % ", ".join(live)
+            )
+    result = state.resume_task(root, session, force=args.force)
+    mode = result["mode"]
+    reclaim = None
+    if mode.get("kind") == "tree":
+        try:
+            reclaim = tree_mod.reclaim(root, session_id=session)
+        except ValueError as exc:
+            reclaim = {"error": str(exc)}
+    payload = {
+        "resumed": result["resumed"],
+        "task_id": mode.get("task_id"),
+        "session_id": mode.get("session_id"),
+        "previous_session": result.get("previous_session"),
+        "kind": mode.get("kind"),
+        "reclaim": reclaim,
+    }
+    if args.json:
+        _print(stdout, payload)
+    else:
+        stdout.write(
+            "resumed=%s task=%s session=%s previous=%s kind=%s\n"
+            % (
+                payload["resumed"],
+                payload["task_id"],
+                payload["session_id"],
+                payload["previous_session"],
+                payload["kind"],
+            )
+        )
+        if reclaim is not None:
+            stdout.write(
+                "reclaimed: %s\n"
+                % (", ".join(reclaim.get("reclaimed") or []) or "(none)")
+            )
+            if reclaim.get("error"):
+                stdout.write("reclaim error: %s\n" % reclaim["error"])
+        stdout.flush()
+    return 1 if reclaim and reclaim.get("error") else 0
 
 
 def cmd_clean(args, env, stdout):
@@ -450,6 +531,15 @@ def build_parser():
 
     off = sub.add_parser("off", help="deactivate without deleting state")
     off.set_defaults(func=cmd_off)
+
+    resume = sub.add_parser(
+        "resume", help="resume an active task under this session"
+    )
+    resume.add_argument("--force", action="store_true")
+    resume.add_argument("--allow-live-workers", action="store_true")
+    resume.add_argument("--session")
+    resume.add_argument("--json", action="store_true")
+    resume.set_defaults(func=cmd_resume)
 
     clean = sub.add_parser("clean", help="delete local state")
     clean.add_argument("--yes", action="store_true")

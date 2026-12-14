@@ -16,7 +16,7 @@ disable-model-invocation: true
 ## 1. 建树任务与契约
 
 - 每条 Bash 调用内先按 `trusted-change` 定义 `SL`：优先 PATH 上的 `spec-loop`，否则用插件或安装缓存启动器；变量不跨调用保留，启动器含空格时直接 `sh "<启动器>"`。CLI 不可达时停止，不要手写状态。
-- 若已有活跃任务，先说明并征得同意，再 `$SL arm --takeover --kind tree --goal "<整树目标>"`；否则 `$SL arm --kind tree --goal "<整树目标>"`。
+- 若已有活跃任务：先说明并征得用户明确同意。属于本会话时确认是继续还是新建；属于其他会话时，确认无并发写入后，续跑现有任务用 `$SL resume --force`（存在 live worker 时先停旧会话，或显式加 `--allow-live-workers`），新建树才用 `$SL arm --takeover --kind tree --goal "<整树目标>"` 并说明会归档旧任务。没有活跃任务时用 `$SL arm --kind tree --goal "<整树目标>"`。
 - 工作树脏时 `arm` 会拒绝；确需保留既有改动时加 `--allow-dirty`，并把改动写进契约基线说明。
 - 先向用户展示契约草案（acceptance、allowed_paths、test_commands）与树草案，取得明确确认后再 `$SL contract init --stdin-json`、`$SL contract confirm --yes` 与 `tree init`。`acceptance` 是整树验收；`allowed_paths` 必须覆盖所有节点的 `allowed_paths`；节点的 `covers` 引用 acceptance id。
 - 契约未确认时 Hook 拒绝 worker 编辑，gate 的 contract 检查会失败；契约缺失时 `tree audit` 也会失败。

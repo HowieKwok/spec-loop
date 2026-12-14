@@ -19,15 +19,16 @@
 | `is_active=true`，owner 缺失且未过期，非锁超时 | 自动把当前会话绑定为 owner，返回活跃上下文 |
 | `is_active=true`，锁超时（`_spec_loop_lock_timeout`），非 clear | 只返回活跃上下文，不绑定 owner、不写状态 |
 | `is_active=true`，owner 匹配 | 返回活跃上下文；owner 匹配不受空闲过期影响 |
-| `mode.active=true` 但 `is_active=false`（会话不匹配，或 owner 缺失且已过期） | 返回接管提示 |
+| `mode.active=true` 但 `is_active=false`（会话不匹配，或 owner 缺失且已过期） | 返回 `resume --force` / `arm --takeover` 提示 |
 | `active=false`，或 schema 与 `updated_at` 无效 | 返回 `{}` |
 
-- 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。`clear` 锁超时返回 `{}`、不注入、不写状态。只有会话不匹配或 owner 缺失且已过期时才提示接管；`arm --takeover` 才真正接管。
+- 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。`clear` 锁超时返回 `{}`、不注入、不写状态。会话不匹配或 owner 缺失且已过期时提示续跑或新建：`resume --force` 只换 owner，保留全部任务产物且不归档；`arm --takeover` 才归档旧任务并新建 task。
 - `SPEC_LOOP_DISABLE=1`：在读状态前直接 `{}`。
 
 ## 状态
 
 - 所有状态写入只经过 `spec-loop` CLI 或 Hook；模型不要手写。
+- `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，需先停旧会话或显式 `--allow-live-workers`；resume 后自动 `tree reclaim` 过期节点，reclaim 失败时 CLI 返回 1 但 `resumed=true` 仍已生效。`arm --takeover` 仍是归档旧任务并新建 task。
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。

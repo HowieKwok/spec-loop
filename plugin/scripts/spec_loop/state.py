@@ -161,6 +161,65 @@ def write_mode(root, mode):
     return mode
 
 
+class ResumeError(ValueError):
+    pass
+
+
+def resume_task(root, session_id, force=False):
+    """只切换 owner 会话，保留全部任务产物；不归档、不新建 task。"""
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ResumeError("resume requires a session id")
+    with store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise ResumeError("state is busy; retry")
+        mode = read_mode(root)
+        if not isinstance(mode, dict):
+            raise ResumeError("no mode.json in this project")
+        if (
+            type(mode.get("schema_version")) is not int
+            or mode.get("schema_version") != 1
+        ):
+            raise ResumeError("mode schema is invalid")
+        root_value = mode.get("project_root")
+        if not isinstance(root_value, str):
+            raise ResumeError("mode project_root is invalid")
+        try:
+            same_root = Path(root_value).resolve() == Path(root).resolve()
+        except (OSError, TypeError, ValueError):
+            same_root = False
+        if not same_root:
+            raise ResumeError("mode belongs to another project")
+        if mode.get("active") is not True:
+            raise ResumeError("task is not active; use arm or a new task")
+        owner = mode.get("session_id")
+        if owner == session_id:
+            return {"resumed": False, "mode": mode, "previous_session": owner}
+        if owner and not force:
+            raise ResumeError(
+                "active task belongs to another session; pass --force"
+            )
+        contract = read_contract(root)
+        if (
+            isinstance(contract, dict)
+            and contract.get("task_id") not in (None, mode.get("task_id"))
+        ):
+            raise ResumeError("contract belongs to another task")
+        tree_value = read_json(root, TREE)
+        if (
+            isinstance(tree_value, dict)
+            and tree_value.get("task_id") not in (None, mode.get("task_id"))
+        ):
+            raise ResumeError("tree belongs to another task")
+        mode["session_id"] = session_id
+        mode["active"] = True
+        write_mode(root, mode)
+        return {
+            "resumed": True,
+            "mode": mode,
+            "previous_session": owner,
+        }
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
