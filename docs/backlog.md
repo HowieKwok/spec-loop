@@ -75,6 +75,12 @@
 - shell 写入路径识别增加上限：`rules.SHELL_PATH_LIMIT = 200`，作用于去重后的总写入路径（`mv` 源与目标各计一条，故 `mv` 目录超过 100 文件即可能截断）；`cp -r`/`mv` 目录递归的 `source_dir_files` 按排序后的目录/文件名遍历，收集到第 201 个文件即停止遍历，`written_paths` 截断到上限并通过可选 `warnings` 出参报告；其他写入路径（重定向/glob/sed）同样受上限约束。
 - freeze 的 `_queue_safe` 仅在事件确实入队时按调用方 env 写 `errors.log`（`SHELL_PATHS_TRUNCATED`），直接排水路径 `_record_shell_ownership` 计算路径时同样记录；队列 `_spec_loop_shell_paths` 与 `ownership.json`/冲突只记录截断后的路径；测试命令同时命中写入时保留预计算路径，排水不再重算/重复写日志；超长预计算列表排水时也截断并写日志；未超限行为不变。
 
+## 已处理（P2 minor 收尾）
+
+- 测试命令同时命中主会话 shell 写入时，`_queue_safe` 的测试分支始终携带预计算 `_spec_loop_shell_paths`（含空列表），排水不再重算、不重复写 `SHELL_PATHS_TRUNCATED`。
+- `_record_shell_ownership` 在无实际可记录路径时提前返回，不再为不可解析目标（如 `cp -r bigdir $DEST`）写截断日志；超长预计算列表截断日志保留。
+- 文档明确 200 条上限为单事件上限，`ownership.json` 累计可随历史增长；测试改为断言排水后新增一条 test 证据（kind/command/outcome），新增测试命令+不可解析写入与直接处理不可解析截断目录用例。
+
 ## 待处理
 
 ### ownership / 性能剩余

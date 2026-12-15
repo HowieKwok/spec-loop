@@ -1187,29 +1187,34 @@ def _record_shell_ownership(root, payload, env=None):
     if not isinstance(command, str) or not command.strip():
         return
     raw_paths = payload.get("_spec_loop_shell_paths")
+    path_warnings = []
+    queued_truncated = False
     if isinstance(raw_paths, list):
         if len(raw_paths) > rules.SHELL_PATH_LIMIT:
             # 旧队列或外部 payload 的超长预计算列表也按上限截断。
             raw_paths = raw_paths[: rules.SHELL_PATH_LIMIT]
-            _log_shell_path_limit(
-                env,
-                payload.get("tool_name"),
-                [
-                    "written_paths truncated at %d paths"
-                    % rules.SHELL_PATH_LIMIT
-                ],
-            )
+            queued_truncated = True
     else:
-        path_warnings = []
         raw_paths = rules.written_paths(
             command,
             tool_name=payload.get("tool_name"),
             root=root,
             warnings=path_warnings,
         )
-        _log_shell_path_limit(env, payload.get("tool_name"), path_warnings)
     if not raw_paths:
+        # 没有实际可记录路径时不写截断日志。
         return
+    if queued_truncated:
+        _log_shell_path_limit(
+            env,
+            payload.get("tool_name"),
+            [
+                "written_paths truncated at %d paths"
+                % rules.SHELL_PATH_LIMIT
+            ],
+        )
+    else:
+        _log_shell_path_limit(env, payload.get("tool_name"), path_warnings)
     ownership, error = _ownership_read(root)
     event_time = _event_timestamp(payload)
     command_text = str(command)[:400]
@@ -1616,9 +1621,8 @@ def _queue_safe(payload, root, mode, env=None):
                     if key in response
                 }
             value["tool_input"] = {"command": command}
-            # 同时命中测试与写入时保留预计算路径，排水不再重算/重复日志。
-            if shell_paths:
-                value["_spec_loop_shell_paths"] = shell_paths
+            # 始终携带预计算路径（含空列表），排水不重算、不重复写截断日志。
+            value["_spec_loop_shell_paths"] = shell_paths
         else:
             # 仅 ownership 事件：自由完整命令预计算路径，展示命令截断入队。
             value.pop("tool_response", None)

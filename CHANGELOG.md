@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- shell 路径截断边界收尾：测试命令同时命中主会话写入时始终传递预计算 `_spec_loop_shell_paths`（含空列表）避免排水重算/重复日志；直接处理目标不可解析的截断目录（如 `cp -r bigdir $DEST`）无实际路径时不写截断日志；明确 200 条为单事件上限（`ownership.json` 累计可增长）；补强测试证据新增断言与边界用例。
 - 主会话 shell 写入路径识别的 `cp -r`/`mv` 目录递归增加去重后总写入路径 200 条上限（`SHELL_PATH_LIMIT`；`mv` 源与目标各计一条，目录超过 100 文件即可能截断）：目录/文件名排序后遍历，收集到第 201 个文件即停止；`written_paths` 截断到上限并报告截断；仅在事件确实入队/记录 ownership 时按调用方 env 写 `SHELL_PATHS_TRUNCATED` 错误日志；队列 `_spec_loop_shell_paths` 与 ownership/冲突只记录截断后的路径，超长预计算列表同样截断，测试命令同时命中写入时不重复写日志。
 - gate/report 的 test 证据查找只匹配 `kind=test`，避免 `verification_mode=test` 且 `test_commands` 含 `manual` 时用 `kind=check` 证据冒充 test 证据。
 - `PostToolUseFailure` 的 Write/Edit 不再写 edit 证据、ownership 或冲突，且不入队；成功 `PostToolUse` 编辑行为不变。

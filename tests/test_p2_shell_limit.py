@@ -14,6 +14,7 @@ sys.path.insert(0, str(TESTS))
 from p2b2_support import setup_task  # noqa: E402
 from p3_support import base_payload, env as hook_env  # noqa: E402
 from spec_loop import handlers, rules, state  # noqa: E402
+from spec_loop.paths import state_dir  # noqa: E402
 
 
 def make_files(root, rel="plugin/src", count=205):
@@ -224,6 +225,7 @@ class ShellPathLimitHandlersTest(unittest.TestCase):
         command = "cp -r plugin/src plugin/dst"
         root = self.make_root(test_commands=(command,))
         make_files(root, count=205)
+        before = len(state.read_evidence(root))
         prepared = handlers.freeze(self.payload(root, command), hook_env(root))
         self.assertFalse(prepared.get("_spec_loop_skip_queue"))
         self.assertEqual(len(prepared.get("_spec_loop_shell_paths")), 200)
@@ -235,9 +237,44 @@ class ShellPathLimitHandlersTest(unittest.TestCase):
         )
         ownership = state.read_json(root, "ownership.json")
         self.assertEqual(len(ownership.get("main", [])), 200)
-        self.assertTrue(
-            any(item.get("kind") == "test" for item in state.read_evidence(root))
+        items = state.read_evidence(root)
+        self.assertEqual(len(items), before + 1)
+        self.assertEqual(items[-1].get("kind"), "test")
+        self.assertEqual(items[-1].get("command"), command)
+        self.assertEqual(items[-1].get("outcome"), "pass")
+
+    def test_test_command_with_unparseable_write_logs_truncation_once(self):
+        command = "cp -r plugin/src $DEST"
+        root = self.make_root(test_commands=(command,))
+        make_files(root, count=205)
+        before = len(state.read_evidence(root))
+        prepared = handlers.freeze(self.payload(root, command), hook_env(root))
+        self.assertFalse(prepared.get("_spec_loop_skip_queue"))
+        self.assertEqual(prepared.get("_spec_loop_shell_paths"), [])
+        log_path = root / "home" / "errors.log"
+        self.assertEqual(
+            log_path.read_text(encoding="utf-8").count("SHELL_PATHS_TRUNCATED"),
+            1,
         )
+        handlers.handle(prepared, hook_env(root))
+        self.assertEqual(
+            log_path.read_text(encoding="utf-8").count("SHELL_PATHS_TRUNCATED"),
+            1,
+        )
+        self.assertFalse((state_dir(root) / "ownership.json").exists())
+        items = state.read_evidence(root)
+        self.assertEqual(len(items), before + 1)
+        self.assertEqual(items[-1].get("kind"), "test")
+
+    def test_direct_unparseable_truncated_write_no_log_no_ownership(self):
+        root = self.make_root()
+        make_files(root, count=205)
+        handlers.handle(
+            self.payload(root, "cp -r plugin/src $DEST"),
+            hook_env(root),
+        )
+        self.assertFalse((state_dir(root) / "ownership.json").exists())
+        self.assertFalse((root / "home" / "errors.log").exists())
 
     def test_skipped_event_does_not_log_truncation(self):
         root = self.make_root()
