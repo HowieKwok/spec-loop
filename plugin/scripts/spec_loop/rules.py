@@ -50,6 +50,8 @@ _WRAPPERS = frozenset(
 _KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!"})
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+# shell 写入路径识别上限：避免 cp -r/mv 大目录展开膨胀队列与 ownership。
+SHELL_PATH_LIMIT = 200
 
 
 def _shell_tokens(command):
@@ -493,12 +495,16 @@ def _sed_files(rest):
     return nonopts if has_script_option else nonopts[1:]
 
 
-def written_paths(command, tool_name=None, root=None):
-    """保守静态识别 shell 写入路径：重定向/tee/cp/mv/sed -i。"""
+def written_paths(command, tool_name=None, root=None, limit=SHELL_PATH_LIMIT, warnings=None):
+    """保守静态识别 shell 写入路径：重定向/tee/cp/mv/sed -i。
+
+    结果超过 limit（默认 200）时截断，并向 warnings 追加截断说明。
+    """
     powershell = str(tool_name or "").lower() == "powershell"
     text = _strip_noncode(str(command or ""), powershell)
     segments = _lex_segments(text, powershell)
     paths = []
+    truncated = False
     cwd = ""
     cwd_stack = []
 
@@ -539,8 +545,8 @@ def written_paths(command, tool_name=None, root=None):
         except OSError:
             return False
 
-    def source_dir_files(raw):
-        """源为目录时返回其内文件相对路径列表；文件或无法判断返回 None。"""
+    def source_dir_files(raw, max_files):
+        """源为目录时返回 (相对路径列表, 是否截断)；文件或无法判断返回 None。"""
         if root is None:
             return None
         value = str(raw or "").strip()
@@ -557,13 +563,19 @@ def written_paths(command, tool_name=None, root=None):
             if not os.path.isdir(abs_path):
                 return None
             files = []
-            for dirpath, _dirs, names in os.walk(abs_path):
+            for dirpath, dirs, names in os.walk(abs_path):
+                # 固定遍历顺序，保证截断子集在不同文件系统下一致。
+                dirs.sort()
+                names.sort()
                 for name in names:
                     full = os.path.join(dirpath, name)
                     files.append(
                         os.path.relpath(full, abs_path).replace(os.sep, "/")
                     )
-            return sorted(files)
+                    # 多收集一个文件即可判断超限，避免遍历整个大目录。
+                    if max_files is not None and len(files) > max_files:
+                        return sorted(files[:max_files]), True
+            return sorted(files), False
         except OSError:
             return None
 
@@ -594,6 +606,7 @@ def written_paths(command, tool_name=None, root=None):
         return out
 
     def add(raw):
+        nonlocal truncated
         raw_text = str(raw or "").strip()
         if any(ch in raw_text for ch in "*?["):
             for candidate in expand(raw):
@@ -604,11 +617,18 @@ def written_paths(command, tool_name=None, root=None):
                     norm = resolve(norm)
                     if not norm:
                         continue
-                if norm not in paths:
-                    paths.append(norm)
+                if norm in paths:
+                    continue
+                if limit is not None and len(paths) >= limit:
+                    truncated = True
+                    continue
+                paths.append(norm)
             return
         value = resolve(raw_text)
         if value and value != "." and value not in paths:
+            if limit is not None and len(paths) >= limit:
+                truncated = True
+                return
             paths.append(value)
 
     for words in segments:
@@ -682,8 +702,11 @@ def written_paths(command, tool_name=None, root=None):
                 for src in sources:
                     pairs.append((src, dest, dest_is_dir))
             for src, dest, dest_is_dir in pairs:
-                dir_files = source_dir_files(src)
-                if dir_files is not None:
+                dir_result = source_dir_files(src, limit)
+                if dir_result is not None:
+                    dir_files, dir_truncated = dir_result
+                    if dir_truncated:
+                        truncated = True
                     mapping = (
                         _join_target(dest, src) if dest_is_dir else dest
                     )
@@ -704,6 +727,10 @@ def written_paths(command, tool_name=None, root=None):
         elif name == "sed":
             for item in _sed_files(rest):
                 add(item)
+    if truncated and warnings is not None:
+        warnings.append(
+            "written_paths truncated at %d paths" % limit
+        )
     return paths
 
 

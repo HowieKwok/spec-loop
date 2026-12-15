@@ -1167,6 +1167,15 @@ def _record_edit(root, payload, env=None):
     state.store(root).write("ownership.json", ownership)
 
 
+def _log_shell_path_limit(env, tool, warnings):
+    """written_paths 超限截断时按调用方 env 写错误日志。"""
+    if warnings:
+        common.record_error(
+            env,
+            "SHELL_PATHS_TRUNCATED %s: %s\n" % (tool or "-", warnings[0]),
+        )
+
+
 def _record_shell_ownership(root, payload, env=None):
     """主会话 shell 可静态识别的写入路径记录到 main ownership。"""
     contract_value = state.read_contract(root)
@@ -1178,10 +1187,27 @@ def _record_shell_ownership(root, payload, env=None):
     if not isinstance(command, str) or not command.strip():
         return
     raw_paths = payload.get("_spec_loop_shell_paths")
-    if not isinstance(raw_paths, list):
+    if isinstance(raw_paths, list):
+        if len(raw_paths) > rules.SHELL_PATH_LIMIT:
+            # 旧队列或外部 payload 的超长预计算列表也按上限截断。
+            raw_paths = raw_paths[: rules.SHELL_PATH_LIMIT]
+            _log_shell_path_limit(
+                env,
+                payload.get("tool_name"),
+                [
+                    "written_paths truncated at %d paths"
+                    % rules.SHELL_PATH_LIMIT
+                ],
+            )
+    else:
+        path_warnings = []
         raw_paths = rules.written_paths(
-            command, tool_name=payload.get("tool_name"), root=root
+            command,
+            tool_name=payload.get("tool_name"),
+            root=root,
+            warnings=path_warnings,
         )
+        _log_shell_path_limit(env, payload.get("tool_name"), path_warnings)
     if not raw_paths:
         return
     ownership, error = _ownership_read(root)
@@ -1529,7 +1555,7 @@ def handle(payload, env=None):
     return {}
 
 
-def _queue_safe(payload, root, mode):
+def _queue_safe(payload, root, mode, env=None):
     tool = payload.get("tool_name")
     value = dict(payload)
     value["_spec_loop_task_id"] = mode.get("task_id")
@@ -1556,14 +1582,20 @@ def _queue_safe(payload, root, mode):
             and command in (contract_value.get("test_commands") or [])
         )
         shell_paths = []
+        path_warnings = []
         if (
             isinstance(command, str)
             and event == "PostToolUse"
             and not payload.get("agent_id")
             and role_of(payload.get("agent_type")) is None
+            and isinstance(contract_value, dict)
+            and contract_value.get("confirmed_at")
         ):
             shell_paths = rules.written_paths(
-                command, tool_name=tool, root=root
+                command,
+                tool_name=tool,
+                root=root,
+                warnings=path_warnings,
             )
         is_main_shell_write = bool(shell_paths)
         if (
@@ -1573,6 +1605,8 @@ def _queue_safe(payload, root, mode):
         ):
             value["_spec_loop_skip_queue"] = True
             return value
+        # 仅在确实入队处理时写截断日志，避免跳过事件产生噪声。
+        _log_shell_path_limit(env, tool, path_warnings)
         if is_test:
             response = payload.get("tool_response")
             if isinstance(response, dict):
@@ -1582,6 +1616,9 @@ def _queue_safe(payload, root, mode):
                     if key in response
                 }
             value["tool_input"] = {"command": command}
+            # 同时命中测试与写入时保留预计算路径，排水不再重算/重复日志。
+            if shell_paths:
+                value["_spec_loop_shell_paths"] = shell_paths
         else:
             # 仅 ownership 事件：自由完整命令预计算路径，展示命令截断入队。
             value.pop("tool_response", None)
@@ -1606,7 +1643,7 @@ def freeze(payload, env=None):
         value = dict(payload)
         value["_spec_loop_skip_queue"] = True
         return value
-    value = _queue_safe(payload, root, mode)
+    value = _queue_safe(payload, root, mode, env=env)
     if value.get("_spec_loop_skip_queue"):
         return value
     # 事件时间与节点归属必须在事件发生时冻结，不能在排空时再取。

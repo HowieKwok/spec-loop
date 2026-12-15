@@ -70,6 +70,11 @@
 - ownership 非普通文件 fail-closed：`_ownership_read` 用 `lstat` 区分“不存在”与“存在但非普通文件/不可读”，目录与符号链接（含悬空）对 worker PreToolUse 返回 ownership 错误并拒绝写入，main 不受影响。
 - `review reset` 可观测：备份删除失败按调用方 env 写 `errors.log`，`review.json` 写入失败且恢复旧 `review-text.md` 也失败时写错误日志并抛含备份名的 `ReviewError`；残留 `review-text.*.bak` 纳入 `state.archive_task` 归档。
 
+## 已处理（P2 边界小修）
+
+- shell 写入路径识别增加上限：`rules.SHELL_PATH_LIMIT = 200`，作用于去重后的总写入路径（`mv` 源与目标各计一条，故 `mv` 目录超过 100 文件即可能截断）；`cp -r`/`mv` 目录递归的 `source_dir_files` 按排序后的目录/文件名遍历，收集到第 201 个文件即停止遍历，`written_paths` 截断到上限并通过可选 `warnings` 出参报告；其他写入路径（重定向/glob/sed）同样受上限约束。
+- freeze 的 `_queue_safe` 仅在事件确实入队时按调用方 env 写 `errors.log`（`SHELL_PATHS_TRUNCATED`），直接排水路径 `_record_shell_ownership` 计算路径时同样记录；队列 `_spec_loop_shell_paths` 与 `ownership.json`/冲突只记录截断后的路径；测试命令同时命中写入时保留预计算路径，排水不再重算/重复写日志；超长预计算列表排水时也截断并写日志；未超限行为不变。
+
 ## 待处理
 
 ### ownership / 性能剩余
