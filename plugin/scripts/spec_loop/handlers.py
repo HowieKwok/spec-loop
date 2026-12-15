@@ -795,11 +795,17 @@ def _subagent_start(payload, env):
             return {}
         tree_sha = hashlib.sha256(state.canonical(value).encode("utf-8")).hexdigest()
         if not timeout:
+            contract_value = state.read_contract(root)
             state.store(root).write(
                 state.AUDIT_BINDING,
                 {
                     "agent_id": agent_id,
                     "tree_sha256": tree_sha,
+                    "contract_hash": (
+                        contract_value.get("hash")
+                        if isinstance(contract_value, dict)
+                        else None
+                    ),
                     "created_at": time.time(),
                 },
             )
@@ -811,31 +817,124 @@ def _subagent_start(payload, env):
     return {}
 
 
-def _actor_key(payload):
+def _ownership_key(payload, node_id=None):
+    role = role_of(payload.get("agent_type"))
+    if role == "worker" or node_id:
+        if node_id:
+            return "node:%s" % node_id
+        if payload.get("agent_id"):
+            return str(payload["agent_id"])
+        return "worker"
     agent_id = payload.get("agent_id")
     if agent_id:
         return str(agent_id)
-    return "main" if role_of(payload.get("agent_type")) is None else "worker"
+    return "main" if role is None else "worker"
 
 
-def _ownership_owners(root, rel):
-    """返回拥有该路径的执行者 key 集合；损坏状态 fail-closed。"""
+def _ownership_read(root):
+    """读取 ownership.json；返回 (dict, error)，损坏或非列表 fail-closed。"""
     path = Path(state.store(root).path("ownership.json"))
     if not path.is_file():
-        return set()
+        return {}, None
     try:
         ownership = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"<invalid>"}
+        return None, "ownership.json 损坏或不可读"
     if not isinstance(ownership, dict):
-        return {"<invalid>"}
+        return None, "ownership.json 不是对象"
+    for key, paths_value in ownership.items():
+        if not isinstance(paths_value, list) or not all(
+            isinstance(item, str) for item in paths_value
+        ):
+            return None, "ownership.json 的 owner %s 值不是路径列表" % key
+    return ownership, None
+
+
+def _ownership_owners(root, rel):
+    ownership, error = _ownership_read(root)
+    if error:
+        return set(), error
     owners = set()
-    for key, paths in ownership.items():
-        if not isinstance(paths, list):
-            continue
-        if rel in [str(item) for item in paths]:
+    for key, paths_value in ownership.items():
+        if rel in paths_value:
             owners.add(str(key))
-    return owners
+    return owners, None
+
+
+def _add_ownership(ownership, key, rel):
+    paths_value = ownership.get(key)
+    if not isinstance(paths_value, list):
+        paths_value = []
+    if rel not in paths_value:
+        paths_value.append(rel)
+    ownership[key] = paths_value
+
+
+def _record_conflict(root, rel, owners, actor, command=None, evidence_id=None, event_time=None, env=None):
+    path = Path(state.store(root).path(state.OWNERSHIP_CONFLICTS))
+    items = []
+    backup = None
+    if path.is_file():
+        loaded = None
+        bad = False
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            bad = True
+        if not bad:
+            if isinstance(loaded, list) and all(
+                isinstance(item, dict) for item in loaded
+            ):
+                items = loaded
+            else:
+                bad = True
+        if bad:
+            # 保留损坏文件为带时间戳备份，不静默覆盖历史。
+            backup = path.with_name(
+                "%s.corrupt.%d" % (path.name, int(time.time() * 1000))
+            )
+            try:
+                path.replace(backup)
+            except OSError as exc:
+                common.record_error(
+                    env,
+                    "OWNERSHIP_CONFLICT backup failed: %s\n" % exc,
+                )
+                return
+    entry = {
+        "path": rel,
+        "owners": sorted(str(item) for item in owners),
+        "actor": actor,
+        "command": command,
+        "evidence_id": evidence_id,
+        "time": event_time if isinstance(event_time, (int, float)) else time.time(),
+    }
+    duplicate = any(
+        all(
+            item.get(key) == entry.get(key)
+            for key in ("path", "owners", "actor", "command")
+        )
+        for item in items
+    )
+    if not duplicate:
+        items.append(entry)
+        if len(items) > 200:
+            items = items[-200:]
+    try:
+        state.store(root).write(state.OWNERSHIP_CONFLICTS, items)
+    except Exception as exc:
+        if backup is not None:
+            try:
+                backup.replace(path)
+            except OSError as restore_exc:
+                common.record_error(
+                    env,
+                    "OWNERSHIP_CONFLICT restore failed: %s\n" % restore_exc,
+                )
+        common.record_error(
+            env, "OWNERSHIP_CONFLICT write failed: %s\n" % exc
+        )
+        return
 
 
 def _pre_edit(payload, env):
@@ -884,9 +983,13 @@ def _pre_edit(payload, env):
             return _deny(
                 "spec-loop：%s 不在契约 allowed_paths；拒绝 worker 写入。" % rel
             )
-        key = _actor_key(payload)
-        owners = _ownership_owners(root, rel)
-        if owners and key not in owners:
+        key = _ownership_key(payload, node.get("id"))
+        owners, error = _ownership_owners(root, rel)
+        if error:
+            return _deny("spec-loop：%s；拒绝 worker 写入。" % error)
+        if owners and key not in owners and not (
+            payload.get("agent_id") and str(payload["agent_id"]) in owners
+        ):
             return _deny(
                 "spec-loop：路径 %s 已被其他执行者修改；停止并升级。" % rel
             )
@@ -976,7 +1079,7 @@ def _event_timestamp(payload):
         return time.time()
 
 
-def _record_edit(root, payload):
+def _record_edit(root, payload, env=None):
     contract_value = state.read_contract(root)
     if not contract_value or not contract_value.get("confirmed_at"):
         return
@@ -1008,26 +1111,117 @@ def _record_edit(root, payload):
         "timestamp": event_time,
     }
     evidence.record(root, item)
+    role = role_of(payload.get("agent_type"))
     current = _current_worker_binding(root, agent_id, node_id)
     if node_id:
         if current:
             tree.refresh_lease(root, node_id, agent_id)
         tree.attach_late_evidence(root, node_id, item["id"], event_time)
     if not current and (
-        node_id or role_of(payload.get("agent_type")) == "worker"
+        node_id or role == "worker"
     ):
         return
-    key = _actor_key(payload)
-    ownership = state.read_json(root, "ownership.json")
-    if not isinstance(ownership, dict):
-        ownership = {}
-    paths_value = ownership.get(key)
-    if not isinstance(paths_value, list):
-        paths_value = []
-    if rel not in paths_value:
-        paths_value.append(rel)
-    ownership[key] = paths_value
+    is_worker = role == "worker" or bool(current)
+    key = _ownership_key(payload, node_id if is_worker else None)
+    ownership, error = _ownership_read(root)
+    if error:
+        common.record_error(env, "OWNERSHIP_STATE invalid: %s\n" % error)
+        _record_conflict(
+            root,
+            rel,
+            {"<invalid>"},
+            key,
+            command=payload.get("tool_name"),
+            evidence_id=item["id"],
+            event_time=event_time,
+            env=env,
+        )
+        return
+    owners = {
+        str(owner_key)
+        for owner_key, paths_value in ownership.items()
+        if rel in paths_value
+    }
+    if owners and key not in owners and not (
+        agent_id and str(agent_id) in owners
+    ):
+        _record_conflict(
+            root,
+            rel,
+            owners,
+            key,
+            command=payload.get("tool_name"),
+            evidence_id=item["id"],
+            event_time=event_time,
+            env=env,
+        )
+    _add_ownership(ownership, key, rel)
     state.store(root).write("ownership.json", ownership)
+
+
+def _record_shell_ownership(root, payload, env=None):
+    """主会话 shell 可静态识别的写入路径记录到 main ownership。"""
+    contract_value = state.read_contract(root)
+    if not contract_value or not contract_value.get("confirmed_at"):
+        return
+    if payload.get("agent_id") or role_of(payload.get("agent_type")) is not None:
+        return
+    command = (payload.get("tool_input") or {}).get("command")
+    if not isinstance(command, str) or not command.strip():
+        return
+    raw_paths = payload.get("_spec_loop_shell_paths")
+    if not isinstance(raw_paths, list):
+        raw_paths = rules.written_paths(
+            command, tool_name=payload.get("tool_name"), root=root
+        )
+    if not raw_paths:
+        return
+    ownership, error = _ownership_read(root)
+    event_time = _event_timestamp(payload)
+    command_text = str(command)[:400]
+    if error:
+        common.record_error(env, "OWNERSHIP_STATE invalid: %s\n" % error)
+        for raw in raw_paths:
+            rel = _safe_rel(root, raw)
+            if rel is None or _protected_kind(rel) is not None:
+                continue
+            _record_conflict(
+                root,
+                rel,
+                {"<invalid>"},
+                "main",
+                command=command_text,
+                evidence_id=None,
+                event_time=event_time,
+                env=env,
+            )
+        return
+    changed = False
+    for raw in raw_paths:
+        rel = _safe_rel(root, raw)
+        if rel is None or _protected_kind(rel) is not None:
+            continue
+        owners = {
+            str(owner_key)
+            for owner_key, paths_value in ownership.items()
+            if rel in paths_value
+        }
+        key = "main"
+        if owners and key not in owners:
+            _record_conflict(
+                root,
+                rel,
+                owners,
+                key,
+                command=command_text,
+                evidence_id=None,
+                event_time=event_time,
+                env=env,
+            )
+        _add_ownership(ownership, key, rel)
+        changed = True
+    if changed:
+        state.store(root).write("ownership.json", ownership)
 
 
 def _record_test(root, payload, failure):
@@ -1086,9 +1280,11 @@ def _post_tool_use(payload, env, event):
         return {}
     tool = payload.get("tool_name")
     if tool in WRITE_TOOLS:
-        _record_edit(root, payload)
+        _record_edit(root, payload, env=env)
     elif tool in SHELL_TOOLS:
         _record_test(root, payload, failure=event == "PostToolUseFailure")
+        if event == "PostToolUse":
+            _record_shell_ownership(root, payload, env=env)
     return {}
 
 
@@ -1338,22 +1534,46 @@ def _queue_safe(payload, root, mode):
         return value
     if tool in SHELL_TOOLS:
         command = (payload.get("tool_input") or {}).get("command")
+        event = payload.get("hook_event_name")
         contract_value = state.read_contract(root)
+        is_test = (
+            isinstance(command, str)
+            and bool(contract_value)
+            and command in (contract_value.get("test_commands") or [])
+        )
+        shell_paths = []
+        if (
+            isinstance(command, str)
+            and event == "PostToolUse"
+            and not payload.get("agent_id")
+            and role_of(payload.get("agent_type")) is None
+        ):
+            shell_paths = rules.written_paths(
+                command, tool_name=tool, root=root
+            )
+        is_main_shell_write = bool(shell_paths)
         if (
             not contract_value
             or not contract_value.get("confirmed_at")
-            or command not in (contract_value.get("test_commands") or [])
+            or not (is_test or is_main_shell_write)
         ):
             value["_spec_loop_skip_queue"] = True
             return value
-        response = payload.get("tool_response")
-        if isinstance(response, dict):
-            value["tool_response"] = {
-                key: response[key]
-                for key in ("stdout", "stderr", "interrupted")
-                if key in response
-            }
-        value["tool_input"] = {"command": command}
+        if is_test:
+            response = payload.get("tool_response")
+            if isinstance(response, dict):
+                value["tool_response"] = {
+                    key: response[key]
+                    for key in ("stdout", "stderr", "interrupted")
+                    if key in response
+                }
+            value["tool_input"] = {"command": command}
+        else:
+            # 仅 ownership 事件：自由完整命令预计算路径，展示命令截断入队。
+            value.pop("tool_response", None)
+            value["tool_input"] = {"command": command[:8192]}
+            value["_spec_loop_skip_fingerprint"] = True
+            value["_spec_loop_shell_paths"] = shell_paths
         return value
     value["_spec_loop_skip_queue"] = True
     return value
@@ -1384,6 +1604,9 @@ def freeze(payload, env=None):
             state.read_json(root, state.TREE), agent_id
         )
     value["_spec_loop_node_id"] = node_id
+    if value.get("_spec_loop_skip_fingerprint"):
+        value["_spec_loop_frozen"] = {"diff_sha256": None, "git_head": None}
+        return value
     try:
         fp = fingerprint.code_fingerprint(root)
         value["_spec_loop_frozen"] = {

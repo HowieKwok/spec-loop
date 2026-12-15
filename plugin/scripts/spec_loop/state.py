@@ -22,6 +22,7 @@ GATE = "gate.json"
 TREE = "tree.json"
 AUDIT = "audit.json"
 AUDIT_BINDING = "audit_binding.json"
+OWNERSHIP_CONFLICTS = "ownership_conflicts.json"
 REQUIREMENT = "requirement.md"
 REPORT = "report.md"
 
@@ -89,6 +90,7 @@ TASK_FILES = (
     "review-bundle.md",
     "review-text.md",
     "ownership.json",
+    "ownership_conflicts.json",
     "fingerprints.json",
 )
 
@@ -116,8 +118,21 @@ def archive_task(root):
     for extra in ("queue", "logs"):
         if (directory / extra).exists():
             targets.append(directory / extra)
+    try:
+        targets.extend(directory.glob("ownership_conflicts.json.corrupt*"))
+    except OSError:
+        pass
     if not targets:
         return None
+    # 去重并避免同一目标被重复移动。
+    unique = []
+    seen = set()
+    for target in targets:
+        key = str(target)
+        if key not in seen:
+            seen.add(key)
+            unique.append(target)
+    targets = unique
     archive = directory / "archive" / str(task_id)
     archive.mkdir(parents=True, exist_ok=True)
     for target in targets:
@@ -320,6 +335,7 @@ def status_summary(root, scan_fingerprint=True):
     review = review_raw or {}
     gate = read_json(root, GATE) or {}
     tree = read_json(root, TREE) or {}
+    audit = read_json(root, AUDIT) or {}
     nodes = tree.get("nodes") if isinstance(tree.get("nodes"), list) else []
     node_counts = {}
     for node in nodes:
@@ -375,6 +391,18 @@ def status_summary(root, scan_fingerprint=True):
         except OSError:
             bundle_sha = None
     fp_ok = current_fp.get("diff_sha256") is not None
+    semantic = (
+        audit.get("semantic") if isinstance(audit.get("semantic"), dict) else {}
+    )
+    semantic_ok = (
+        mode.get("kind") != "tree"
+        or (
+            bool(semantic)
+            and semantic.get("result") == "PASS"
+            and semantic.get("stale") is False
+            and semantic.get("contract_hash") == current_hash
+        )
+    )
     if scan_fingerprint:
         gate_current = (
             gate_passed
@@ -386,6 +414,7 @@ def status_summary(root, scan_fingerprint=True):
             and gate.get("review_bundle_sha256") == bundle_sha
             and review_ready
             and gate.get("review_sha256") == review_sha
+            and semantic_ok
         )
     else:
         # 不做工作树扫描时，只用廉价字段判断已落盘 gate 的阶段。
@@ -396,6 +425,7 @@ def status_summary(root, scan_fingerprint=True):
             and gate.get("review_bundle_sha256") == bundle_sha
             and review_ready
             and gate.get("review_sha256") == review_sha
+            and semantic_ok
         )
     stage = None
     if contract:
@@ -410,6 +440,15 @@ def status_summary(root, scan_fingerprint=True):
             stage = "review"
         else:
             stage = "change"
+    conflicts_raw = store(root).read(OWNERSHIP_CONFLICTS)
+    conflict_items = (
+        [item for item in conflicts_raw if isinstance(item, dict)]
+        if isinstance(conflicts_raw, list)
+        else []
+    )
+    conflict_paths = sorted(
+        {str(item.get("path")) for item in conflict_items if item.get("path")}
+    )
     return {
         "active": effective,
         "kind": mode.get("kind"),
@@ -436,6 +475,10 @@ def status_summary(root, scan_fingerprint=True):
         ),
         "fingerprint_checked": fingerprint_checked,
         "evidence": counts,
+        "ownership_conflicts": {
+            "count": len(conflict_items),
+            "paths": conflict_paths[:5],
+        },
         "review": {
             "status": review.get("status"),
             "round": review.get("round"),

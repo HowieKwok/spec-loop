@@ -72,7 +72,11 @@ def passing_tree(root):
     assert audit["result"] == "pass", audit
     state.store(root).write(
         state.AUDIT_BINDING,
-        {"agent_id": "auditor-1", "tree_sha256": current_tree_sha(root)},
+        {
+            "agent_id": "auditor-1",
+            "tree_sha256": current_tree_sha(root),
+            "contract_hash": state.read_contract(root)["hash"],
+        },
     )
     merged = tree_mod.merge_audit(root, "auditor-1", "PASS", "AUDIT: PASS")
     assert (merged.get("semantic") or {}).get("result") == "PASS", merged
@@ -204,7 +208,11 @@ class TreeTrustRedTest(unittest.TestCase):
         tree_mod.audit(root, session_id="s")
         state.store(root).write(
             state.AUDIT_BINDING,
-            {"agent_id": "auditor-1", "tree_sha256": current_tree_sha(root)},
+            {
+                "agent_id": "auditor-1",
+                "tree_sha256": current_tree_sha(root),
+                "contract_hash": state.read_contract(root)["hash"],
+            },
         )
         tree_mod.merge_audit(root, "auditor-1", "PASS", "AUDIT: PASS")
         tree = state.read_json(root, state.TREE)
@@ -230,7 +238,11 @@ class TreeTrustRedTest(unittest.TestCase):
         tree_mod.audit(root, session_id="s")
         state.store(root).write(
             state.AUDIT_BINDING,
-            {"agent_id": "auditor-1", "tree_sha256": current_tree_sha(root)},
+            {
+                "agent_id": "auditor-1",
+                "tree_sha256": current_tree_sha(root),
+                "contract_hash": state.read_contract(root)["hash"],
+            },
         )
         tree_mod.merge_audit(root, "auditor-1", "PASS", "AUDIT: PASS")
         tree = state.read_json(root, state.TREE)
@@ -399,7 +411,11 @@ class TreeTrustRedTest(unittest.TestCase):
         self.assertEqual(audit["result"], "pass", audit)
         state.store(root).write(
             state.AUDIT_BINDING,
-            {"agent_id": "auditor-1", "tree_sha256": current_tree_sha(root)},
+            {
+                "agent_id": "auditor-1",
+                "tree_sha256": current_tree_sha(root),
+                "contract_hash": state.read_contract(root)["hash"],
+            },
         )
         tree_mod.merge_audit(root, "auditor-1", "PASS", "AUDIT: PASS")
         audit = tree_mod.audit(root, session_id="s")

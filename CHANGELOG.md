@@ -15,6 +15,11 @@
 - 新增 `session_start_compact.json` 脱敏 fixture 与 `docs/verified-behaviour.md` 的 compact 实测记录（`claude -p --continue "/compact"`，payload 带 `prompt_id`、`model`）。
 - 新增 `spec-loop evidence record --kind check --outcome pass|fail|unknown --summary TEXT`：为 static/manual 记录绑定当前指纹的检查证据，空 summary/未激活/契约未确认/非法参数拒绝。
 - 新增 `spec-loop review reset --yes --reason TEXT`：仅允许当前契约 escalated/failed 审查，每契约最多 1 次，记录 actor/time/reason/previous_status 并置 `reset`；reset 历史跨 bundle 保留，必须重建 bundle 才能再 `review record`。
+- worker ownership 改为以 `node:<id>` 为 key（同节点重试继承，`main` 独立）；主会话 shell 可静态识别写入（重定向/`tee`/`cp`/`mv`/`sed -i`）记录到 `main`； reclaim 清理 node key 并保留 main。
+- `PostToolUse` 对已被其他 actor 拥有的路径记录 `ownership_conflicts.json` 冲突（不阻断），`status`/`report` 披露；`ownership.json` 损坏或 owner 值非列表时对 worker fail-closed 并给出 ownership 提示。
+- 树语义审计 `merge_audit` 写入 `AUDIT_BINDING` 冻结的 `contract_hash` 与 `agent_id`；绑定缺失 `contract_hash`（含锁超时无绑定）或审计期间契约变化直接标 stale/FAIL；gate 要求 `semantic.contract_hash` 匹配当前契约，缺失或不匹配失败并提示重跑 tree-auditor；report、status 新鲜度、bundle 树摘要与 tree.status `semantic_stale` 同步校验，旧树任务缓存 gate 不会误通过。
+- 修复主会话 shell ownership 链路：`_queue_safe` 在 freeze 用完整命令预计算写入路径并随队列事件传递（展示 command 截断至 8 KiB，ownership-only 事件不保留 `tool_response`、跳过全量指纹）；`PostToolUse` 成功事件才记录 `main` ownership，冲突记录实际命令；解析器剥离 heredoc（含 `<<-`/`<<\EOF`）/注释/反引号/`$(...)`，区分 `<<<` here-string 与 PowerShell，单引号内不处理反斜杠转义，支持无空格、fd（含 `2>& 1`）与 `>&file` 重定向、`cp`/`mv -t`、目录目标 basename 展开与已有目录/盘符绝对目录判定、`sed` 组合短选项/`--in-place`/`-e`/`-f`/`--expression`、项目内通配符展开（不回拼 cwd）、`~` 跳过、跨段 `cd`（`..` 回根、未知 cwd 保持跳过）与括号子 shell 恢复、命令替换后紧邻 `#` 不作注释、PowerShell 反斜杠路径；`tree.claim` 自动回收只清理旧 agent key 并保留所有待重试节点的 `node:<id>` ownership（显式 reclaim 才清理）；带 root 时 `cp -r`/`mv` 目录源递归展开到文件；冲突记录按 path/owners/actor/command 去重/上限 200，损坏备份带时间戳并纳归档，写入失败恢复并按 env 写错误日志；ownership 损坏时主会话写入记 `<invalid>` 冲突不静默丢弃；bundle 树摘要对 semantic 缺失/非 dict 标 stale。
+- 新增性能基准测试与 `docs/performance-baseline.md`：20 节点×8 路径、接近 256/128/64 KiB bundle、400 项 changed-set 指纹；硬上限保持不变。
 
 ### Fixed
 
@@ -92,6 +97,7 @@
 - 新增 M2b resume 用例：跨 owner force 校验、同 owner no-op、ownerless 绑定、inactive 拒绝、产物字节不变、无 archive、过期树节点回收、CLI 退出码与 SessionStart 提示。
 - 新增 M2c 用例：SessionStart change/tree 摘要、下一步映射、锁超时不写状态、compact 与 startup 一致且不改 owner、compact 真实 payload fixture；`verify` pass/fail/unarmed/非 owner、与 gate checks 一致、不写 `gate.json`/不改 revision、树缺审计失败。
 - 新增 M3a 用例：`evidence record` 指纹绑定/空说明/非法参数/未激活拒绝、static/manual gate 接受矩阵与最新 check 优先、report 最新 check 过期判定；`review reset` 成功记录、缺 `--yes`/空 reason/非 escalated|failed/未确认拒绝/每契约上限、reset 后 `review record` 拒绝、新 bundle 保留历史、契约变更后仍需显式 reset、SessionStart reset 提示。
+- 新增 M3b 用例：node ownership 继承与冲突、主会话 shell 可识别写入与未知命令边界（含 runtime 队列链路与失败事件）、无空格重定向/引号误报/`-t`/`--expression`、reclaim 清理、冲突文件损坏备份与 status/report 披露、损坏 ownership fail-closed；语义审计 contract_hash 写入、gate 缺失/不匹配拒绝、旧树 status/report stale；性能基准与硬上限不变。
 
 ## 0.1.0 — 2026-12-12
 

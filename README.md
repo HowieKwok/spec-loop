@@ -15,11 +15,11 @@
 - 交付门禁：契约、HEAD、范围、测试证据、审查哈希、树审计。
 - Hook 矩阵：`SessionStart`、`SubagentStart`、`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`SubagentStop`、`Stop`。
 - `trusted-change` 技能正文与四份 reference、`adversarial-reviewer` 审查契约、`/spec-loop:preflight` 命令正文、`task-tree` 命令与 `tree-worker`/`tree-auditor` 代理正文。
-- task-tree 信任闭环：`tree close` 重跑 gate；树 gate 要求同树语义审计 PASS；确定性校验节点路径 ⊆ 契约与全树两两互斥；worker 写入必须绑定 running 节点。
+- task-tree 信任闭环：`tree close` 重跑 gate；树 gate 要求同树语义审计 PASS 且绑定当前契约哈希；确定性校验节点路径 ⊆ 契约与全树两两互斥；worker 写入必须绑定 running 节点。
 
 尚未完成：
 
-- tree 的并行派发与 ownership 仍属 best-effort；bundle 已拼入节点摘要与 covers 覆盖。
+- tree 的并行派发与 ownership 仍属 best-effort（ownership 以 `node:<id>` 为 key，可识别主会话 shell 写入记录到 `main`，冲突记录到 `ownership_conflicts.json` 并在 status/report 披露；未知脚本写入不追踪）；bundle 已拼入节点摘要与 covers 覆盖。
 - 不要在生产项目依赖当前版本。
 
 ## 目标流程
@@ -78,9 +78,11 @@ spec-loop tree close
 
 `arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；新建任务并在已有活跃任务时需 `--takeover`（归档旧任务）。`resume --force` 只切换 owner 会话，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；同会话 resume 为 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`。live 阻断只对 `kind=tree` 生效。`kind=tree` 但尚无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时仍输出 `resumed=true` 与 `reclaim.error`，退出码 1，重跑 `tree reclaim`。contract/tree JSON 损坏时 resume 抛错，不把它当作缺失；损坏校验先于 owner/`--force` 校验，失败时 mode 与任务产物不变。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项；`verify` 与 gate 同判定但只读，不写 `gate.json`、不改 revision，pass 退出 0、fail 退出 1、未激活或非 owner 退出 2。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；显式非法或非有限租约按已过期处理，缺失租约回退 entry 租约与 `claimed_at`；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
 
-`status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。SessionStart 使用跳过全量指纹扫描的轻量摘要（`fingerprint_checked=false`），`test_command` 给出契约首条测试命令。
+`status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。SessionStart 使用跳过全量指纹扫描的轻量摘要（`fingerprint_checked=false`），`test_command` 给出契约首条测试命令。`status --json` 还暴露 `ownership_conflicts`（计数与冲突路径）供核对。
 
 `evidence record --kind check --outcome pass|fail|unknown --summary TEXT` 为 `static`/`manual` 记录当前指纹下的检查证据；空 summary、未激活或契约未确认会拒绝，`fail`/`unknown` 永不算通过。gate 与 report 都只认最新一条 check 证据，后续 fail/unknown 会覆盖更早的 pass。`review reset --yes --reason TEXT` 仅允许当前契约的 `escalated`/`failed` 审查，每个契约最多 1 次；记录 actor/time/reason/previous_status/previous_round/previous_context_round，归零 round/context_round，删除旧 `review-text.md` 与旧文本指针并置为 `reset`，之后必须重新 `bundle build` 生成 round=1 的 pending 审查。`escalated` 始终阻断 `bundle build`，改契约哈希后旧审查既不能 reset 也不能重建，需 `arm --takeover` 新建任务。新 bundle 含递增 `review generation`，旧审查文本不可复用。
+
+语义审计 `merge_audit` 写入 `agent_id` 与 `AUDIT_BINDING` 冻结的 `contract_hash`；绑定缺少 `contract_hash`（含锁超时无绑定）或审计期间契约变化都 fail-closed 标 stale/FAIL；树 gate、report、status 新鲜度与 bundle 树摘要都要求 `semantic.contract_hash` 等于当前契约哈希，缺失或不匹配会失败/stale 并提示重跑 tree-auditor。worker ownership 以 `node:<id>` 为 key（同节点重试与 claim 自动回收重试继承，`main` 独立）；`PostToolUse` 发现路径已被其他 actor 拥有时不阻断但记录冲突（去重并保留最近 200 条），`status` 披露计数与路径、`report` 披露路径与 actor/owner；主会话 shell 仅在 `PostToolUse` 成功事件且可静态识别时记录到 `main`（剥离 heredoc/注释/反引号/`$(...)`，`<<<`/PowerShell 不作 heredoc，引号感知与 fd/`>&file` 重定向，`tee`/`cp`/`mv` 含 `-t`、目录目标 basename 展开与已有目录/盘符绝对目录判定、目录 `cp -r`/`mv` 递归展开，`sed -i` 含组合短选项/`--in-place`/`-e`/`-f`/`--expression`，项目内通配符展开（不重复拼接 cwd），跨段 `cd`（`..` 回根、未知 cwd 保持跳过）与括号子 shell 恢复，PowerShell 反斜杠归一化；未知脚本写入不追踪；ownership-only 事件在 freeze 用完整命令预计算路径、不保留输出、不跑指纹、展示 command 截断 8 KiB，损坏冲突备份带时间戳并写错误日志）；`ownership.json` 损坏或 owner 值非列表时对 worker fail-closed，main 不受影响。
 
 `trusted-change` 的 CLI 回退链依次探测 PATH、`CLAUDE_PLUGIN_ROOT`、安装缓存最新版本与 `installed_plugins.json` 的 `installPath`。`contract init --stdin-json` 只对单引号定界符（`<<'JSON'`）的 heredoc 正文按数据对待：只有主会话的单条受控 CLI 调用可跳过禁止路径字面量扫描；启动器路径必须落在项目 `plugin/scripts`、`CLAUDE_PLUGIN_ROOT`、安装缓存或 `installPath`，子代理不享受豁免；未加引号/双引号定界符、尾随 `;`、`&&`、管道、重定向、注释或引号内的伪 heredoc 仍按普通 shell 拒绝。
 
@@ -89,7 +91,7 @@ spec-loop tree close
 - `SessionStart`：绑定/刷新会话，注入紧凑恢复摘要（kind/task、stage、gate/review、证据计数，树任务含节点计数、blocked、lease_expired、attempts_exhausted、audit/semantic 与唯一下一步）；`source=compact` 与 `startup` 一致且不改 owner；其他会话提示 `resume --force` 续跑或 `arm --takeover` 新建；`source=clear` 在非锁超时且确认 owner 后失活。
 - `SubagentStart`：reviewer 注入轮次、bundle 与 bundle sha；worker 认领节点；auditor 注入树路径与被审计树 sha。
 - `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；worker 必须绑定 running 节点且路径同时在节点与契约范围内；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
-- `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership 与契约精确测试证据；事件时间与节点归属在 freeze 时冻结；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。
+- `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership（worker 以 `node:<id>` 为 key）、可识别的主会话 shell 写入、事后 ownership 冲突与契约精确测试证据；事件时间与节点归属在 freeze 时冻结；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。
 - `SubagentStop`：落盘 `VERDICT` / `NODE_STATUS` / `AUDIT`，缺失最多阻断一次；handler 前后两次排空共享总预算 4s（Stop 6s）。
 - `Stop`：在状态锁内运行 gate；hook timeout 40s；失败阻断一次，第二次放行并标记 `needs_user_decision`；指纹或状态变化后重新阻断。
 
@@ -152,6 +154,7 @@ git ls-files -s plugin/scripts
 ## 文档
 
 - 已验证 Hook 行为：`docs/verified-behaviour.md`
+- 性能基准：`docs/performance-baseline.md`
 
 ## License
 

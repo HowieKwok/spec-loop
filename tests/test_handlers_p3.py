@@ -688,7 +688,7 @@ class PreToolUseHandlerTest(unittest.TestCase):
             )
             self.assertTrue(is_deny(handlers.handle(payload, env(root))))
 
-    def test_ownership_recorded_then_other_worker_denied(self):
+    def test_ownership_recorded_by_node_and_main_conflict_denied(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             make_active(root, kind="tree", allowed=("a.py",))
@@ -726,7 +726,10 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 tool_input={"file_path": str(root / "a.py")},
             )
             handlers.handle(post, env(root))
-            self.assertIn("a.py", state.read_json(root, "ownership.json")["w1"])
+            ownership = state.read_json(root, "ownership.json")
+            self.assertIn("a.py", ownership["node:n1"])
+            self.assertNotIn("w1", ownership)
+            # 同节点重试 worker 继承 ownership。
             other = base_payload(
                 root,
                 "PreToolUse",
@@ -735,7 +738,10 @@ class PreToolUseHandlerTest(unittest.TestCase):
                 tool_name="Edit",
                 tool_input={"file_path": str(root / "a.py")},
             )
-            self.assertTrue(is_deny(handlers.handle(other, env(root))))
+            self.assertEqual(handlers.handle(other, env(root)), {})
+            # main 拥有该路径时 worker 仍被拒绝。
+            state.store(root).write("ownership.json", {"main": ["a.py"]})
+            self.assertTrue(is_deny(handlers.handle(edit, env(root))))
 
     def test_worker_different_owned_path_allowed(self):
         with tempfile.TemporaryDirectory() as d:

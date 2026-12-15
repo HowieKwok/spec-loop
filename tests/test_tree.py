@@ -721,7 +721,11 @@ class TreeTest(unittest.TestCase):
             audit = tree_mod.audit(root, session_id="s")
             state.store(root).write(
                 state.AUDIT_BINDING,
-                {"agent_id": "a1", "tree_sha256": audit["checks_tree_sha256"]},
+                {
+                    "agent_id": "a1",
+                    "tree_sha256": audit["checks_tree_sha256"],
+                    "contract_hash": state.read_contract(root)["hash"],
+                },
             )
             merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
             self.assertEqual(merged["semantic"]["result"], "PASS")
@@ -742,7 +746,10 @@ class TreeTest(unittest.TestCase):
                 state.AUDIT, {"result": "pass", "tree_sha256": current}
             )
             merged = tree_mod.merge_audit(root, "a1", "PASS", "AUDIT: PASS")
-            self.assertEqual(merged["semantic"]["result"], "PASS")
+            # 无 AUDIT_BINDING 时 contract baseline 缺失，按 fail-closed 记 FAIL。
+            self.assertEqual(merged["semantic"]["result"], "FAIL")
+            self.assertTrue(merged["semantic"]["stale"])
+            self.assertIn("no contract baseline", merged["semantic"]["message"])
             self.assertEqual(merged["tree_sha256"], current)
             self.assertEqual(merged["checks_tree_sha256"], current)
             state.store(root).write(

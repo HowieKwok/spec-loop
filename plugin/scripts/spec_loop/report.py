@@ -87,6 +87,13 @@ def _grade(gate_result, verification):
     return "人工声明"
 
 
+def _ownership_conflicts(root):
+    raw = state.store(root).read(state.OWNERSHIP_CONFLICTS)
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
 def build(root):
     contract_value = state.read_contract(root)
     if not contract_value:
@@ -121,6 +128,16 @@ def build(root):
         stale.append("tree_sha256")
     if gate.get("audit_sha256") != (_sha_json(audit_value) if audit_value else None):
         stale.append("audit_sha256")
+    if gate.get("kind") == "tree":
+        semantic = (
+            audit_value.get("semantic")
+            if isinstance(audit_value.get("semantic"), dict)
+            else {}
+        )
+        if not semantic:
+            stale.append("semantic")
+        elif semantic.get("contract_hash") != contract_value.get("hash"):
+            stale.append("semantic contract_hash")
     if verification == "test":
         if any(
             not item or item.get("outcome") != "pass" for _, item in test_rows
@@ -302,6 +319,30 @@ def build(root):
     failed_checks = [item for item in gate.get("checks", []) if item.get("status") == "fail"]
     if failed_checks:
         lines.append("- 门禁失败项: %s\n" % _cell(", ".join(item.get("id") for item in failed_checks)))
+    conflicts = _ownership_conflicts(root)
+    if conflicts:
+        parts = []
+        for item in conflicts[:5]:
+            owners = item.get("owners")
+            if isinstance(owners, list):
+                owners_text = ",".join(str(x) for x in owners)
+            else:
+                owners_text = str(owners or "?")
+            parts.append(
+                "%s owner=%s actor=%s"
+                % (
+                    item.get("path") or "?",
+                    owners_text,
+                    item.get("actor") or "?",
+                )
+            )
+        detail = "; ".join(parts)
+        if len(conflicts) > 5:
+            detail += " (+%d)" % (len(conflicts) - 5)
+        lines.append(
+            "- ownership 冲突: %d 条（%s）；不阻断但需人工核对。\n"
+            % (len(conflicts), _cell(detail))
+        )
     if not contract_value.get("review_required"):
         lines.append("- 本轮未要求独立审查。\n")
     lines.append("- 未自动验证: `must_not_break` 逐项、审查者未覆盖的调用方与运行时行为。\n")
@@ -313,6 +354,7 @@ def build(root):
         "gate_result": gate_result,
         "gate_stale": bool(stale),
         "review_status": review.get("status"),
+        "ownership_conflicts": len(conflicts),
         "report_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "generated_at": time.time(),
     }

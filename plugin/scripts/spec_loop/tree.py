@@ -616,16 +616,21 @@ def live_workers(root):
     return sorted(set(live))
 
 
-def _purge_ownership(root, agents):
-    if not agents:
+def _purge_ownership(root, agents, nodes=None):
+    if not agents and not nodes:
         return
     ownership = state.read_json(root, "ownership.json")
     if not isinstance(ownership, dict):
         return
     changed = False
-    for agent in agents:
+    for agent in agents or []:
         if agent in ownership:
             del ownership[agent]
+            changed = True
+    for node_id in nodes or []:
+        key = "node:%s" % node_id
+        if key in ownership:
+            del ownership[key]
             changed = True
     if changed:
         state.store(root).write("ownership.json", ownership)
@@ -765,6 +770,7 @@ def status(root):
     mode = state.read_mode(root) or {}
     tree = state.read_json(root, state.TREE) or {}
     audit = state.read_json(root, state.AUDIT) or {}
+    contract = state.read_contract(root) or {}
     nodes = tree.get("nodes") if isinstance(tree.get("nodes"), list) else []
     counts = {}
     for node in nodes:
@@ -780,6 +786,8 @@ def status(root):
     semantic = audit.get("semantic") if isinstance(audit.get("semantic"), dict) else {}
     semantic_stale = semantic.get("stale") if semantic else None
     if semantic and tree_hash and semantic.get("tree_sha256") != tree_hash:
+        semantic_stale = True
+    if semantic and semantic.get("contract_hash") != contract.get("hash"):
         semantic_stale = True
     now = time.time()
     lease_expired = []
@@ -821,6 +829,7 @@ def status(root):
         "semantic_result": semantic.get("result"),
         "semantic_stale": semantic_stale,
         "semantic_tree_sha256": semantic.get("tree_sha256"),
+        "semantic_contract_hash": semantic.get("contract_hash"),
         "semantic_required": mode.get("kind") == "tree",
         "blocked": dependency_blockers(tree),
         "lease_expired": sorted(str(item) for item in lease_expired),
@@ -1003,6 +1012,9 @@ def claim(root, agent_id):
     reclaimed_agents = [
         item["agent_id"] for item in reclaimed if item.get("agent_id")
     ]
+    reclaimed_nodes = [
+        item["node_id"] for item in reclaimed if item.get("node_id")
+    ]
     capped = False
     for node in value.get("nodes") or []:
         if not isinstance(node, dict):
@@ -1140,7 +1152,7 @@ def reclaim(root, session_id=None):
             value["updated_at"] = now
             value["revision"] = int(value.get("revision") or 0) + 1
             state.store(root).write(state.TREE, value)
-            _purge_ownership(root, agents)
+            _purge_ownership(root, agents, nodes)
         return {"reclaimed": nodes, "agents": agents, "count": len(nodes)}
 
 
@@ -1169,8 +1181,9 @@ def merge_audit(root, agent_id, result, message):
     elif isinstance(audit.get("tree_sha256"), str) and audit.get("tree_sha256"):
         # 旧状态没有 checks 字段时，用上次记录的哈希作为基线。
         expected = audit["tree_sha256"]
-    stale = expected is None or expected != current
-    if stale:
+    tree_stale = expected is None or expected != current
+    stale = tree_stale
+    if tree_stale:
         result = "FAIL"
         message = "[no audit baseline or tree changed during audit] %s" % (
             message or "AUDIT"
@@ -1185,8 +1198,37 @@ def merge_audit(root, agent_id, result, message):
     ):
         audit["checks_tree_sha256"] = audit["tree_sha256"]
     audit["tree_sha256"] = expected
+    contract_value = state.read_contract(root)
+    current_contract_hash = (
+        contract_value.get("hash") if isinstance(contract_value, dict) else None
+    )
+    binding_contract_hash = None
+    if (
+        isinstance(binding, dict)
+        and binding.get("agent_id") == agent_id
+        and binding.get("tree_sha256")
+    ):
+        binding_contract_hash = binding.get("contract_hash")
+    contract_problem = None
+    if not isinstance(binding_contract_hash, str) or not binding_contract_hash:
+        contract_problem = "no contract baseline"
+    elif binding_contract_hash != current_contract_hash:
+        contract_problem = "contract changed during audit"
+    if contract_problem:
+        stale = True
+        result = "FAIL"
+        if tree_stale:
+            message = "%s [%s]" % (message, contract_problem)
+        else:
+            message = "[%s] %s" % (contract_problem, message or "AUDIT")
+    semantic_contract_hash = (
+        binding_contract_hash
+        if isinstance(binding_contract_hash, str) and binding_contract_hash
+        else None
+    )
     audit["semantic"] = {
         "agent_id": agent_id,
+        "contract_hash": semantic_contract_hash,
         "result": result,
         "message": str(message or "")[:400],
         "tree_sha256": expected,

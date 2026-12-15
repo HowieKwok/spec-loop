@@ -119,7 +119,7 @@ def _as_list(value):
     return value if isinstance(value, list) else []
 
 
-def _tree_summary(tree, audit):
+def _tree_summary(tree, audit, contract_hash=None):
     """树任务的节点摘要与 audit 结果；不占 diff/未跟踪/上下文预算。"""
     lines = ["## 任务树\n\n"]
     lines.append("| id | parent | status | covers | allowed_paths | attempts | evidence |\n")
@@ -162,7 +162,17 @@ def _tree_summary(tree, audit):
         checks_sha = audit.get("checks_tree_sha256") or audit.get("tree_sha256")
         current_sha = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
         known = [sha for sha in (checks_sha, semantic_sha) if sha]
-        stale = (not known) or any(sha != current_sha for sha in known)
+        contract_stale = False
+        if contract_hash is not None:
+            if not isinstance(semantic, dict):
+                contract_stale = True
+            elif semantic.get("contract_hash") != contract_hash:
+                contract_stale = True
+        stale = (
+            (not known)
+            or any(sha != current_sha for sha in known)
+            or contract_stale
+        )
         lines.append(
             "\n审计：result=%s checks_tree_sha256=%s semantic_tree_sha256=%s current_sha256=%s stale=%s semantic=%s\n"
             % (
@@ -386,7 +396,9 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             and isinstance(tree_value, dict)
             and tree_value.get("task_id") == mode.get("task_id")
         ):
-            tree_body = _tree_summary(tree_value, audit_value)
+            tree_body = _tree_summary(
+                tree_value, audit_value, contract.get("hash")
+            )
         parts = [
             "# Review Bundle\n\n## 需求\n\n",
             _fence(requirement_body),

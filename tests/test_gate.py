@@ -62,12 +62,15 @@ def tree_sha(root):
     return hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()
 
 
-def attach_semantic(root, result="PASS", stale=False, sha=None):
+def attach_semantic(root, result="PASS", stale=False, sha=None, contract_hash=None):
     audit = state.read_json(root, state.AUDIT)
+    if contract_hash is None:
+        contract_hash = state.read_contract(root).get("hash")
     audit["semantic"] = {
         "result": result,
         "stale": stale,
         "tree_sha256": sha if sha is not None else tree_sha(root),
+        "contract_hash": contract_hash,
     }
     state.store(root).write(state.AUDIT, audit)
 

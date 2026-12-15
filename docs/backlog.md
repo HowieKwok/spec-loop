@@ -54,16 +54,20 @@
 - `escalated` 始终阻断 `bundle build`，且 reset 要求当前契约哈希；升级后改契约的恢复路径是 `arm --takeover` 新建任务；合法 reset 后再改契约可直接重建新 pending。
 - 同步 contract/review-bundle/hook-protocol 参考、README、methodology、CHANGELOG 与提示词测试。
 
+## 已处理（M3b）
+
+- worker ownership 以 `node:<id>` 为 key，同节点重试继承；`main` 保持独立；reclaim 清理 `node:<id>` 与旧 agent key，保留 `main`。
+- 主会话 shell 可静态识别写入在 `PostToolUse` 成功事件入队并记录到 `main` ownership：Bash 剥离 heredoc（含 `<<-`/`<<\EOF`）、注释、反引号、`$(...)`，`<<<` here-string 与 PowerShell 不作 heredoc；引号感知（单引号内不转义）与 fd/`>&file` 重定向（`2>& 1` 识别），`tee`/`cp`/`mv`（含 `-t`、目录目标 basename 展开、已有目录按项目根/盘符绝对路径判定、目录 `cp -r`/`mv` 递归展开）、`sed -i`（组合短选项/`--in-place`/`-e`/`-f`/`--expression`/紧贴参数），项目内通配符按根目录展开并避免二次拼接 cwd，跨段 `cd`（`..` 回根、未知 cwd 不从相对 `cd` 恢复）与括号子 shell 恢复，`~` 跳过，命令替换后紧邻 `#` 不作注释，PowerShell 反斜杠归一化；`PostToolUseFailure` 不记录；任意脚本/未知命令写入不追踪。ownership-only 队列事件在 freeze 用完整命令预计算路径（展示 command 截断 8 KiB）、不保留 `tool_response`、跳过全量指纹。`tree.claim` 自动回收只清理旧 agent key，保留所有待重试节点的 `node:<id>` ownership；显式 reclaim 清理 `node:<id>` 与旧 agent key。
+- `PostToolUse` 编辑与可识别 shell 写入检测其他 actor ownership：不阻断，记录 `ownership_conflicts.json`（按 path/owners/actor/command 去重、保留最近 200 条、损坏备份 `.corrupt.<ts>` 并纳归档、写入失败恢复并按调用方 env 写错误日志；ownership 损坏时记 `<invalid>` 冲突），`status` 披露计数与路径、`report` 披露路径与 actor/owner；shell 冲突记录实际命令（截断 400 字符）；report 容忍非列表 owners。
+- `ownership.json` 损坏、非对象或 owner 值非列表时对 worker fail-closed 并给出 ownership 错误提示；`main` 不受影响。
+- `merge_audit` 写入 `agent_id` 与 `AUDIT_BINDING` 冻结的 `contract_hash`；绑定缺少 `contract_hash`（含锁超时无绑定）或审计期间契约变化直接标 stale/FAIL；树 gate、report、status 新鲜度与 bundle 树摘要要求 `semantic.contract_hash` 等于当前契约哈希，缺失或不匹配失败/stale 并提示重跑 tree-auditor；tree.status 将契约哈希不匹配计入 semantic_stale。
+- 新增 `tests/test_perf_baseline.py` 与 `docs/performance-baseline.md`：覆盖 20 节点×8 路径 checks、接近 256/128/64 KiB bundle、400 项 changed-set 指纹；硬上限与 `MAX_NODES`/`maxTurns` 不变。
+
 ## 待处理
 
-### ownership
+### ownership / 性能剩余
 
-- 主会话通过 shell 写入的路径不记录 ownership；worker 可能覆盖主会话经 shell 改过的路径。
-- PreToolUse 的 ownership 读取是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
-- `ownership.json` 损坏或 owner 值非列表时的提示与测试仍可补强。
-
-### 规模与工具（M3 剩余）
-
+- PreToolUse 的 ownership 读取仍是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
+- 任意脚本或未知 shell 命令的写入不追踪 ownership；需要时由主会话改用可识别命令或人工核对。
+- 每次编辑仍重算全量变更指纹；已有基准但未优化。
 - 树 20 节点、diff 256 KiB、审查 2 轮等上限未提供分阶段或可配置路径。
-- 每次编辑重算全量变更指纹；长任务性能未基准化。
-- 语义审计尚未绑定契约哈希与 auditor 身份。

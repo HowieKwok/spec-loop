@@ -33,6 +33,7 @@ PRODUCTS = (
     "review-bundle.md",
     "review-text.md",
     "ownership.json",
+    "ownership_conflicts.json",
     "fingerprints.json",
 )
 

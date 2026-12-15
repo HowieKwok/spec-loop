@@ -211,6 +211,7 @@ def cmd_status(args, env, stdout):
             "test_command": None,
             "fingerprint_checked": False,
             "evidence": {"pass": 0, "fail": 0, "unknown": 0},
+            "ownership_conflicts": {"count": 0, "paths": []},
             "review": {"status": None, "round": None, "context_round": None, "need_context": []},
             "gate": {"result": None, "needs_user_decision": None},
             "tree": {"nodes": 0, "status": {}},
@@ -230,6 +231,9 @@ def cmd_status(args, env, stdout):
             stdout.write("review=%s\n" % summary["review"]["status"])
         if summary.get("gate", {}).get("result"):
             stdout.write("gate=%s\n" % summary["gate"]["result"])
+        conflicts = summary.get("ownership_conflicts") or {}
+        if conflicts.get("count"):
+            stdout.write("ownership_conflicts=%s\n" % conflicts["count"])
         stdout.flush()
     return 0
 
