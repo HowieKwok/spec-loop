@@ -301,7 +301,8 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
     return checks
 
 
-def _run_locked(root, session_id=None):
+def _evaluate(root, session_id=None):
+    """读取状态并执行 evaluate；不写任何文件。"""
     mode = state.read_mode(root)
     if not is_active(
         mode,
@@ -341,6 +342,28 @@ def _run_locked(root, session_id=None):
         reason = "; ".join(
             "%s: %s" % (item["id"], item["detail"]) for item in failed[:2]
         )[:400]
+    return {
+        "mode": mode,
+        "contract": contract_value,
+        "review": review,
+        "tree": tree_value,
+        "audit": audit_value,
+        "fp": fp,
+        "checks": checks,
+        "reason": reason,
+    }
+
+
+def _run_locked(root, session_id=None):
+    data = _evaluate(root, session_id)
+    mode = data["mode"]
+    contract_value = data["contract"]
+    review = data["review"]
+    tree_value = data["tree"]
+    audit_value = data["audit"]
+    fp = data["fp"]
+    checks = data["checks"]
+    reason = data["reason"]
     old = state.read_json(root, state.GATE) or {}
     passed = _gate_status(checks) == "pass"
     try:
@@ -382,6 +405,29 @@ def _run_locked(root, session_id=None):
     }
     state.store(root).write(state.GATE, gate)
     return gate
+
+
+def check(root, session_id=None):
+    """只读门禁评估：与 gate 同判定，不写 gate.json。"""
+    data = _evaluate(root, session_id)
+    mode = data["mode"]
+    fp = data["fp"]
+    contract_value = data["contract"]
+    checks = data["checks"]
+    return {
+        "schema_version": 1,
+        "task_id": (mode or {}).get("task_id"),
+        "kind": (mode or {}).get("kind"),
+        "result": _gate_status(checks),
+        "checks": checks,
+        "reason": data["reason"],
+        "diff_sha256": fp.get("diff_sha256"),
+        "git_head": fp.get("git_head"),
+        "contract_hash": (
+            contract_value.get("hash") if isinstance(contract_value, dict) else None
+        ),
+        "read_only": True,
+    }
 
 
 def run(root, session_id=None, locked=False):

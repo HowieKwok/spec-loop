@@ -7,17 +7,17 @@
 | 项 | 值 |
 |---|---|
 | Claude Code | 2.1.332 |
-| 验证日期 | 2026-12-12（初版）、2026-12-13（事件探针与 E2E 收口） |
+| 验证日期 | 2026-12-12（初版）、2026-12-13（事件探针与 E2E 收口）、2026-12-14（M2c compact 实测） |
 | OS | Windows 11 Pro |
 | Python | 3.11.9 |
 | 探针 | `tests/probe/plugin`、`tests/probe/p3_plugin`；临时项目在 `%TEMP%\spec-loop-p3-*` |
-| 运行方式 | `claude -p ... --plugin-dir tests/probe/p3_plugin --permission-mode bypassPermissions` |
+| 运行方式 | `claude -p ... --plugin-dir tests/probe/p3_plugin --permission-mode bypassPermissions`；compact 用 `claude -p --continue "/compact" --plugin-dir tests/probe/plugin` |
 
 ## 已验证
 
 ### 事件与字段
 
-- `SessionStart` 触发；payload 含 `session_id`、`transcript_path`、`cwd`、`hook_event_name`、`source`；`source` 为 `startup` 或 `resume`（`--resume` 实测），resume 还带 `seconds_since_last_response`、`context_tokens`、`prompt_cache_likely_expired`、`estimated_cache_write_usd`。
+- `SessionStart` 触发；payload 含 `session_id`、`transcript_path`、`cwd`、`hook_event_name`、`source`；`source` 为 `startup`、`resume`（`--resume` 实测）或 `compact`（`claude -p --continue "/compact"` 实测）。resume 还带 `seconds_since_last_response`、`context_tokens`、`prompt_cache_likely_expired`、`estimated_cache_write_usd`；compact 还带 `prompt_id`、`model`，不带上述 resume 统计字段。compact 脱敏 fixture 为 `tests/fixtures/payloads/session_start_compact.json`。
 - `NotebookEdit` 的 `tool_input` 使用 `notebook_path`、`cell_id`、`new_source`；`PostToolUse.tool_response` 带 `original_file`、`updated_file`、`edit_mode`。
 - `SubagentStart` 触发；payload 含 `agent_id`、`agent_type`、`session_id`、`cwd`、`prompt_id`、`transcript_path`；**不含子代理 prompt**。
 - `SubagentStop` 触发；payload 含 `agent_id`、`agent_type`、`last_assistant_message`、`stop_hook_active`、`agent_transcript_path`、`session_id`。
@@ -55,7 +55,7 @@
 ### 安装
 
 - 本地 marketplace add + `install spec-loop@spec-loop` 成功；安装缓存在 `~/.claude/plugins/cache/spec-loop/spec-loop/0.1.0/`，只含 `plugin/` 内容，不含 `tests/`、`docs/`、`.git`。
-- `claude plugin validate . --strict --json`（marketplace）实测 `success=true`、`errors=[]`、`warnings=[]`；插件级 `claude plugin validate plugin --strict --json` 为 `success=true`，仅有非阻断 `ICON_MISSING` 警告（2026-12-13）。
+- `claude plugin validate . --strict --json`（marketplace）实测 `success=true`、`errors=[]`、`warnings=[]`；插件级 `claude plugin validate plugin --strict --json` 为 `success=true`，仅有非阻断 `ICON_MISSING` 警告（2026-12-13）；M2c 改动后 2026-12-14 复验 marketplace `success=true`、`strict=true`、`errors=[]`、`warnings=[]`。
 
 ### 受控 CLI 与 shell 守卫（2026-12-13）
 
@@ -85,7 +85,7 @@
 |---|---|
 | `CLAUDE_PLUGIN_ROOT` 在技能/命令的 Bash 中是否展开 | Hook 命令已验证展开；技能/命令的 Bash 环境不保证存在。技能现回退到安装缓存与 `installed_plugins.json`，缓存/清单分支有单测；真实技能 Bash 未逐一实测。 |
 | 只有 `py -3` 启动器的 Windows + 非 UTF-8 代码页 | `installPath` 分支的 `py -3` 与缓存探测前的 `PYTHONUTF8=1` 有单测；真实 ANSI 代码页与仅 `py` 的交互环境未实机验证。 |
-| `SessionStart source=clear/compact` | 真实 payload 只实测了 startup/resume；clear/compact 没有等价的 `-p` 触发方式。clear + 锁超时状态机已有单测。 |
+| `SessionStart source=clear` | 真实 payload 只实测了 startup/resume/compact；clear 没有等价的 `-p` 触发方式。clear + 锁超时状态机已有单测。 |
 | Windows Git Bash 的 `HOME=/c/...` 技能回退 | 已由单测/脚本实测覆盖：`HOME` 为 `/c/...` 时缓存与清单分支可用；真实交互会话仍属 E2E 范围。 |
 | 交互式 TUI 的 Hook 信任与通知显示 | 只用 `-p` 测过。 |
 | `PowerShell` 工具 | 当前 Claude Code 环境返回 NO-POWERSHELL；matcher 保留但不宣称已验证。 |

@@ -208,6 +208,8 @@ def cmd_status(args, env, stdout):
             "goal": None,
             "allowed_paths": 0,
             "test_commands": 0,
+            "test_command": None,
+            "fingerprint_checked": False,
             "evidence": {"pass": 0, "fail": 0, "unknown": 0},
             "review": {"status": None, "round": None, "context_round": None, "need_context": []},
             "gate": {"result": None, "needs_user_decision": None},
@@ -358,6 +360,20 @@ def cmd_gate(args, env, stdout):
         if result.get("reason"):
             stdout.write("reason: %s\n" % result["reason"])
         stdout.write("gate: %s\n" % result.get("result"))
+        stdout.flush()
+    return 0 if result.get("result") == "pass" else 1
+
+
+def cmd_verify(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    result = gate_mod.check(root, session_id=env.get("CLAUDE_CODE_SESSION_ID"))
+    if args.json:
+        _print(stdout, result)
+    else:
+        _print_checks(stdout, result.get("checks", []))
+        if result.get("reason"):
+            stdout.write("reason: %s\n" % result["reason"])
+        stdout.write("verify: %s\n" % result.get("result"))
         stdout.flush()
     return 0 if result.get("result") == "pass" else 1
 
@@ -590,6 +606,10 @@ def build_parser():
     gshow = gsub.add_parser("show")
     gshow.add_argument("--json", action="store_true")
     gshow.set_defaults(func=cmd_gate_show)
+
+    verify = sub.add_parser("verify", help="read-only gate evaluation")
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=cmd_verify)
 
     rep = sub.add_parser("report", help="delivery report")
     rsub = rep.add_subparsers(dest="report_command", required=True)

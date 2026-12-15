@@ -23,12 +23,14 @@
 | `active=false`，或 schema 与 `updated_at` 无效 | 返回 `{}` |
 
 - 新会话在 owner 缺失且未过期、且非锁超时时会自动绑定；锁超时只注入上下文、不绑定。`clear` 锁超时返回 `{}`、不注入、不写状态。会话不匹配或 owner 缺失且已过期时提示续跑或新建：`resume --force` 只换 owner，保留全部任务产物且不归档；`arm --takeover` 才归档旧任务并新建 task。
+- 活跃任务的 SessionStart 注入紧凑恢复摘要：`kind`/`task`、`stage`、`gate`/`review` 结果、证据计数，以及唯一「下一步」动作；树任务额外包含节点计数、`blocked`、`lease_expired`、`attempts_exhausted`、`audit`/`semantic` 新鲜度。摘要使用跳过全量工作树指纹扫描的轻量口径，不写任务产物；`source=compact` 与 `startup` 路径一致，不替换 owner；`source=clear` 行为不变。
 - `SPEC_LOOP_DISABLE=1`：在读状态前直接 `{}`。
 
 ## 状态
 
 - 所有状态写入只经过 `spec-loop` CLI 或 Hook；模型不要手写。
-- `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`；live 阻断只对 `kind=tree` 生效。resume 后自动 `tree reclaim` 过期节点；无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时 CLI 仍输出 `resumed=true` 与 `reclaim.error`，返回 1 但 owner 切换已生效。contract/tree JSON 损坏时 resume 抛错，不按缺失处理。`arm --takeover` 仍是归档旧任务并新建 task。
+- `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`；live 阻断只对 `kind=tree` 生效。resume 后自动 `tree reclaim` 过期节点；无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时 CLI 仍输出 `resumed=true` 与 `reclaim.error`，返回 1 但 owner 切换已生效。contract/tree JSON 损坏时 resume 抛错，不按缺失处理；损坏校验先于 owner/`--force` 校验，失败时 mode 字节与任务产物不变。`arm --takeover` 仍是归档旧任务并新建 task。
+- `spec-loop verify [--json]` 复用 gate 的 `evaluate` 只读判定：pass 退出 0，fail 退出 1，未激活或非 owner 退出 2；不写 `gate.json`、不改 revision，也不改变 Stop 门禁行为。
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。
@@ -46,7 +48,7 @@
 
 | 事件 | 作用 |
 |---|---|
-| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；`clear` 在非锁超时且 owner 缺失或同会话时失活；`clear` 锁超时返回 `{}`、不改状态 |
+| SessionStart | 非锁超时时绑定或刷新会话，注入恢复摘要与唯一「下一步」；`clear` 在非锁超时且 owner 缺失或同会话时失活；`clear` 锁超时返回 `{}`、不改状态；`compact` 与 `startup` 一致且不改 owner |
 | SubagentStart | reviewer 注入轮次、bundle 路径与 sha；worker 认领节点；auditor 注入树路径与树 sha |
 | PreToolUse（编辑） | 契约确认、范围与禁止路径、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝 |
 | PreToolUse（shell） | 拒绝 git 写命令；只读代理只允许只读 shell；状态与禁止路径只允许只读命令；主会话单条受控 CLI 调用例外 |
@@ -92,7 +94,7 @@
 ## 已知边界
 
 - PowerShell 工具在当前环境不可用；matcher 保留但不宣称已验证。
-- SessionStart `clear` 与 `compact` 未在真实 payload 完整验证。
+- SessionStart `source=clear` 未在真实 payload 完整验证；`source=compact` 已用 `claude -p --continue "/compact"` 实测，payload 额外带 `prompt_id` 与 `model`，不改变本协议的 `source` 分支。
 - PostToolUseFailure 通常只有 error，没有完整 stdout/stderr。
 - shell 与 git 守卫可被拼接绕过；不是沙箱。
 - 受控 CLI 豁免只认单条简单调用，且只接受单引号定界符 `<<'JSON'` 的 heredoc；伪造启动器路径、未加引号/双引号定界符、注释或引号内的 heredoc 标记、拼接与重定向仍拒绝；PATH 上的 `spec-loop` 无法核验归属。

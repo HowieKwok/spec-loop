@@ -1,0 +1,9 @@
+{
+  "session_id": "<SESSION>",
+  "transcript_path": "<TRANSCRIPT>",
+  "cwd": "<PROJECT>",
+  "prompt_id": "<PROMPT_ID>",
+  "hook_event_name": "SessionStart",
+  "source": "compact",
+  "model": "deepseek-flash"
+}

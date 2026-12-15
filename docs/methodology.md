@@ -166,10 +166,14 @@ stateDiagram-v2
 - 同一会话是任务所有者，不受空闲过期影响，避免长任务中途被守卫误判；
 - 其他会话只能看到“任务已被占用”的提示；
 - `resume --force` 可只替换所有者，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；执行前必须确认没有并发写入；
+- resume 先校验 contract/tree JSON 完整性，再判断 owner 与 `--force`；损坏 JSON 优先报错，且不改 mode 字节或任务产物；
 - `arm --takeover` 是归档旧任务并新建 task，不是续跑；
 - 所有者缺失且未过期时，可以自动绑定当前会话；
 - 树任务 resume 前若仍有 live worker，默认拒绝；用户先停旧会话，或显式确认 `--allow-live-workers`；
 - 树任务 resume 后回收租约过期的 running 节点并清理旧 agent ownership；
+- `spec-loop verify [--json]` 复用 gate 的 `evaluate` 只读判定：pass 退出 0，fail 退出 1，未激活或非 owner 退出 2；不写 `gate.json`、不改 revision；
+- 活跃任务的 SessionStart 注入紧凑恢复摘要：kind/task、stage、gate/review、证据计数；树任务附节点计数、blocked、lease_expired、attempts_exhausted、audit/semantic 与唯一下一步动作；摘要跳过全量指纹扫描，不写任务产物；
+- `source=compact` 与 `startup` 走同一恢复摘要且不改变 owner；compact 真实 payload 已实测含 `prompt_id` 与 `model`；`source=clear` 行为不变；
 - 锁超时时只注入上下文，不绑定所有者、不写状态。
 
 ### 5.4 停用与清理

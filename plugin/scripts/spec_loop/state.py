@@ -306,7 +306,8 @@ def read_json(root, name):
     return value if isinstance(value, dict) else None
 
 
-def status_summary(root):
+def status_summary(root, scan_fingerprint=True):
+    """流程摘要；scan_fingerprint=False 时跳过全量工作树指纹扫描。"""
     mode = read_mode(root) or {}
     contract = read_contract(root) or {}
     evidence = read_evidence(root)
@@ -324,6 +325,8 @@ def status_summary(root):
     for node in nodes:
         if isinstance(node, dict):
             status = node.get("status", "unknown")
+            if not isinstance(status, str) or not status:
+                status = "unknown"
             node_counts[status] = node_counts.get(status, 0) + 1
     effective = is_active(
         mode, mode.get("session_id") if mode else None, project_root=root
@@ -353,9 +356,11 @@ def status_summary(root):
     )
     # 仅在 gate 已通过且契约已确认时扫描工作树，避免普通 status 变慢。
     gate_passed = gate.get("result") == "pass"
-    if gate_passed and contract.get("confirmed_at"):
+    fingerprint_checked = False
+    if scan_fingerprint and gate_passed and contract.get("confirmed_at"):
         try:
             current_fp = fingerprint.code_fingerprint(root)
+            fingerprint_checked = True
         except Exception:
             current_fp = {}
     else:
@@ -370,17 +375,28 @@ def status_summary(root):
         except OSError:
             bundle_sha = None
     fp_ok = current_fp.get("diff_sha256") is not None
-    gate_current = (
-        gate_passed
-        and fp_ok
-        and gate.get("task_id") == task_id
-        and gate.get("contract_hash") == current_hash
-        and gate.get("diff_sha256") == current_fp.get("diff_sha256")
-        and gate.get("git_head") == current_fp.get("git_head")
-        and gate.get("review_bundle_sha256") == bundle_sha
-        and review_ready
-        and gate.get("review_sha256") == review_sha
-    )
+    if scan_fingerprint:
+        gate_current = (
+            gate_passed
+            and fp_ok
+            and gate.get("task_id") == task_id
+            and gate.get("contract_hash") == current_hash
+            and gate.get("diff_sha256") == current_fp.get("diff_sha256")
+            and gate.get("git_head") == current_fp.get("git_head")
+            and gate.get("review_bundle_sha256") == bundle_sha
+            and review_ready
+            and gate.get("review_sha256") == review_sha
+        )
+    else:
+        # 不做工作树扫描时，只用廉价字段判断已落盘 gate 的阶段。
+        gate_current = (
+            gate_passed
+            and gate.get("task_id") == task_id
+            and gate.get("contract_hash") == current_hash
+            and gate.get("review_bundle_sha256") == bundle_sha
+            and review_ready
+            and gate.get("review_sha256") == review_sha
+        )
     stage = None
     if contract:
         # 契约未确认时优先回到 contract；同草案 re-init 的哈希不变也适用。
@@ -403,8 +419,22 @@ def status_summary(root):
         "phase": contract.get("phase"),
         "stage": stage,
         "goal": contract.get("goal"),
-        "allowed_paths": len(contract.get("allowed_paths", [])),
-        "test_commands": len(contract.get("test_commands", [])),
+        "allowed_paths": (
+            len(contract.get("allowed_paths"))
+            if isinstance(contract.get("allowed_paths"), list)
+            else 0
+        ),
+        "test_commands": (
+            len(contract.get("test_commands"))
+            if isinstance(contract.get("test_commands"), list)
+            else 0
+        ),
+        "test_command": (
+            (contract.get("test_commands") or [None])[0]
+            if isinstance(contract.get("test_commands"), list)
+            else None
+        ),
+        "fingerprint_checked": fingerprint_checked,
         "evidence": counts,
         "review": {
             "status": review.get("status"),

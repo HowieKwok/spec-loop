@@ -33,7 +33,7 @@ READONLY_FIRST = frozenset(
 # 受控 CLI 状态操作：只允许单条简单调用，禁止任何 shell 拼接与重定向。
 CLI_COMMANDS = frozenset(
     {"arm", "off", "resume", "clean", "status", "doctor", "contract", "evidence",
-     "bundle", "review", "gate", "report", "tree"}
+     "bundle", "review", "gate", "verify", "report", "tree"}
 )
 SHELL_OPERATORS = (";", "&&", "||", "|", "&", ">", "<", "`", "$(", "#")
 # 只认行尾的严格 heredoc 头；只用 shell 的空格/制表符语义，避免 Unicode 空白错位。
@@ -460,6 +460,207 @@ def _worker_node(payload, root, mode):
     return node, None
 
 
+def _short_list(values, limit=5):
+    items = [str(item) for item in values or [] if item]
+    if not items:
+        return "none"
+    shown = ", ".join(items[:limit])
+    if len(items) > limit:
+        shown += " (+%d)" % (len(items) - limit)
+    return shown
+
+
+def _node_ids(tree_doc, statuses, limit=5):
+    ids = [
+        item.get("id")
+        for item in (tree_doc or {}).get("nodes") or []
+        if isinstance(item, dict) and item.get("status") in statuses
+    ]
+    return _short_list(ids, limit)
+
+
+def _read_tree_doc(root):
+    """区分 tree.json 缺失与损坏；损坏返回 (None, True)。"""
+    path = Path(state.store(root).path(state.TREE))
+    if not path.is_file():
+        return None, False
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, True
+    if not isinstance(value, dict):
+        return None, True
+    return value, False
+
+
+def _session_next_action(summary, tree_info=None, tree_doc=None, tree_corrupt=False):
+    kind = summary.get("kind") or "change"
+    stage = summary.get("stage")
+    gate = summary.get("gate") or {}
+    review = summary.get("review") or {}
+    if stage is None:
+        return "编写契约并运行 spec-loop contract init"
+    if stage == "contract":
+        return "确认契约后运行 spec-loop contract confirm --yes"
+    if kind == "tree":
+        if tree_corrupt:
+            return "检查并修复损坏的 tree.json；不要重新初始化覆盖"
+        if tree_info is None and tree_doc is None:
+            return "运行 spec-loop tree init 初始化任务树"
+        if tree_info is None:
+            return "运行 spec-loop tree status --json 检查树状态"
+        if tree_info.get("lease_expired"):
+            return "运行 spec-loop tree reclaim 回收过期节点: %s" % _short_list(
+                tree_info.get("lease_expired"), 3
+            )
+        if tree_info.get("attempts_exhausted"):
+            return "处理重试耗尽节点: %s" % _short_list(
+                tree_info.get("attempts_exhausted"), 3
+            )
+        blocked = tree_info.get("blocked") or []
+        if blocked:
+            first = blocked[0] if isinstance(blocked[0], dict) else {}
+            waiting = ", ".join(str(x) for x in first.get("waiting_for") or [])
+            return "处理阻塞节点 %s（等待 %s）" % (
+                first.get("id"),
+                waiting or "?",
+            )
+        counts = tree_info.get("status") or {}
+        if counts.get("pending"):
+            pending = _node_ids(tree_doc, ("pending",))
+            if pending != "none":
+                return "派发 pending 节点: %s" % pending
+            return "派发 pending 节点（spec-loop tree status --json 查看）"
+        if counts.get("running"):
+            return "等待 running 节点完成，必要时运行 spec-loop tree reclaim"
+        if counts.get("failed"):
+            return "处理 failed 节点: %s" % _node_ids(tree_doc, ("failed",))
+        if counts.get("blocked"):
+            return "处理 blocked 节点: %s（需改树或升级）" % _node_ids(
+                tree_doc, ("blocked",)
+            )
+        audit_bad = (
+            tree_info.get("audit_result") != "pass"
+            or tree_info.get("audit_stale")
+            or tree_info.get("semantic_result") != "PASS"
+            or tree_info.get("semantic_stale") is not False
+        )
+        if audit_bad:
+            if (
+                tree_info.get("audit_result") != "pass"
+                or tree_info.get("audit_stale")
+            ):
+                return "运行 spec-loop tree audit，再启动 tree-auditor 语义审计"
+            return "启动 spec-loop:tree-auditor 完成同树语义审计"
+    review_status = review.get("status")
+    if review_status == "pending":
+        return "启动 spec-loop:adversarial-reviewer 独立审查当前 bundle"
+    if review_status == "need_context":
+        return "按 NEED_CONTEXT 补上下文重建 bundle 并复审"
+    if review_status == "block":
+        return "按审查 BLOCK 修复后重跑测试、重建 bundle 并复审"
+    if review_status == "failed":
+        return "重新启动审查并落盘 VERDICT: spec-loop review record"
+    if review_status == "escalated":
+        return "审查已升级，等待用户决策（spec-loop gate show 查看阻断项）"
+    if gate.get("result") == "fail":
+        return "查看 spec-loop gate show 的失败项，修复后重跑测试与 gate"
+    if gate.get("result") == "pass":
+        if not summary.get("fingerprint_checked"):
+            return "运行 spec-loop verify 复核当前指纹与门禁"
+        if stage == "report":
+            return "核对 report 与证据后交付；提交由用户手动完成"
+        return "运行 spec-loop report build 生成交付报告"
+    if review_status == "pass" or stage in ("review", "gate"):
+        return "运行 spec-loop gate 运行交付门禁"
+    command = summary.get("test_command")
+    if command:
+        return "完成改动后运行测试: %s" % str(command)[:120]
+    return "完成改动并记录测试证据"
+
+
+def _session_recovery_text(root, mode):
+    summary = state.status_summary(root, scan_fingerprint=False)
+    kind = summary.get("kind") or "change"
+    gate = summary.get("gate") or {}
+    review = summary.get("review") or {}
+    evidence = summary.get("evidence") or {}
+    parts = [
+        "spec-loop 活跃",
+        "kind=%s" % kind,
+        "task=%s" % (summary.get("task_id") or mode.get("task_id") or "-"),
+        "stage=%s" % (summary.get("stage") or "none"),
+        "gate=%s" % (gate.get("result") or "none"),
+        "review=%s" % (review.get("status") or "none"),
+        "evidence pass=%s fail=%s unknown=%s"
+        % (
+            evidence.get("pass", 0),
+            evidence.get("fail", 0),
+            evidence.get("unknown", 0),
+        ),
+    ]
+    tree_info = None
+    tree_doc = None
+    tree_corrupt = False
+    if kind == "tree":
+        tree_doc, tree_corrupt = _read_tree_doc(root)
+        if tree_corrupt:
+            parts.append("tree=error")
+        elif tree_doc is None:
+            parts.append("tree=none")
+        else:
+            try:
+                tree_info = tree.status(root)
+            except Exception:
+                tree_info = None
+            if tree_info is None:
+                parts.append("tree=error")
+            else:
+                counts = tree_info.get("status") or {}
+                count_text = (
+                    ",".join(
+                        "%s:%s" % (key, counts[key]) for key in sorted(counts)
+                    )
+                    or "none"
+                )
+                blocked = tree_info.get("blocked") or []
+                blocked_text = ";".join(
+                    "%s<-%s"
+                    % (
+                        item.get("id"),
+                        ",".join(
+                            str(x) for x in item.get("waiting_for") or []
+                        )
+                        or "?",
+                    )
+                    for item in blocked[:5]
+                ) or "none"
+                if len(blocked) > 5:
+                    blocked_text += " (+%d)" % (len(blocked) - 5)
+                audit_result = tree_info.get("audit_result") or "missing"
+                if tree_info.get("audit_stale"):
+                    audit_result += "(stale)"
+                semantic_result = tree_info.get("semantic_result") or "missing"
+                if tree_info.get("semantic_stale") is True:
+                    semantic_result += "(stale)"
+                parts.extend(
+                    [
+                        "tree nodes=%s status=%s"
+                        % (tree_info.get("nodes", 0), count_text),
+                        "blocked=%s" % blocked_text,
+                        "lease_expired=%s"
+                        % _short_list(tree_info.get("lease_expired")),
+                        "attempts_exhausted=%s"
+                        % _short_list(tree_info.get("attempts_exhausted")),
+                        "audit=%s" % audit_result,
+                        "semantic=%s" % semantic_result,
+                    ]
+                )
+    action = _session_next_action(summary, tree_info, tree_doc, tree_corrupt)
+    parts.append("下一步: %s" % action)
+    return " | ".join(parts)
+
+
 def _session_start(payload, env):
     root = paths.project_root(payload, env)
     if root is None:
@@ -497,12 +698,16 @@ def _session_start(payload, env):
             if not mode.get("session_id"):
                 mode["session_id"] = session
             state.write_mode(root, mode)
-        kind = mode.get("kind") or "change"
-        return _context(
-            "SessionStart",
-            "spec-loop 活跃（%s）。先确认契约再改 allowed_paths；状态用 spec-loop status --json。"
-            % kind,
-        )
+        try:
+            text = _session_recovery_text(root, mode)
+        except Exception:
+            # 摘要读取异常时仍给出安全提示，不阻断会话启动。
+            text = (
+                "spec-loop 活跃 | kind=%s | task=%s | stage=unknown | "
+                "下一步: 运行 spec-loop status --json 检查状态"
+                % (mode.get("kind") or "change", mode.get("task_id") or "-")
+            )
+        return _context("SessionStart", text)
     if mode.get("active") is True and _same_project(mode, root):
         return _context(
             "SessionStart",

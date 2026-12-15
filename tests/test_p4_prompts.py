@@ -414,9 +414,10 @@ class SkillTest(unittest.TestCase):
         # Hook 矩阵与 Stop 门禁句整行锚定。
         self.assert_line(
             hook,
-            "| SessionStart | 非锁超时时绑定或刷新会话，注入一行流程提示；"
+            "| SessionStart | 非锁超时时绑定或刷新会话，注入恢复摘要与唯一「下一步」；"
             "`clear` 在非锁超时且 owner 缺失或同会话时失活；"
-            "`clear` 锁超时返回 `{}`、不改状态 |",
+            "`clear` 锁超时返回 `{}`、不改状态；"
+            "`compact` 与 `startup` 一致且不改 owner |",
         )
         self.assert_line(
             hook,

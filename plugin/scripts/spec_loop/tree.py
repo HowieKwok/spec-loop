@@ -769,7 +769,10 @@ def status(root):
     counts = {}
     for node in nodes:
         if isinstance(node, dict):
-            counts[node.get("status", "unknown")] = counts.get(node.get("status", "unknown"), 0) + 1
+            status = node.get("status", "unknown")
+            if not isinstance(status, str) or not status:
+                status = "unknown"
+            counts[status] = counts.get(status, 0) + 1
     tree_hash = None
     if tree:
         tree_hash = hashlib.sha256(state.canonical(tree).encode("utf-8")).hexdigest()

@@ -65,6 +65,7 @@ spec-loop bundle build --context src/app.py
 spec-loop review record --file review.txt
 spec-loop gate
 spec-loop gate show
+spec-loop verify
 spec-loop report build
 spec-loop tree init --file tree.json
 spec-loop tree status
@@ -73,15 +74,15 @@ spec-loop tree reclaim
 spec-loop tree close
 ```
 
-`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；新建任务并在已有活跃任务时需 `--takeover`（归档旧任务）。`resume --force` 只切换 owner 会话，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；同会话 resume 为 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`。live 阻断只对 `kind=tree` 生效。`kind=tree` 但尚无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时仍输出 `resumed=true` 与 `reclaim.error`，退出码 1，重跑 `tree reclaim`。contract/tree JSON 损坏时 resume 抛错，不把它当作缺失。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；显式非法或非有限租约按已过期处理，缺失租约回退 entry 租约与 `claimed_at`；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
+`arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；新建任务并在已有活跃任务时需 `--takeover`（归档旧任务）。`resume --force` 只切换 owner 会话，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；同会话 resume 为 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`。live 阻断只对 `kind=tree` 生效。`kind=tree` 但尚无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时仍输出 `resumed=true` 与 `reclaim.error`，退出码 1，重跑 `tree reclaim`。contract/tree JSON 损坏时 resume 抛错，不把它当作缺失；损坏校验先于 owner/`--force` 校验，失败时 mode 与任务产物不变。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项；`verify` 与 gate 同判定但只读，不写 `gate.json`、不改 revision，pass 退出 0、fail 退出 1、未激活或非 owner 退出 2。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；显式非法或非有限租约按已过期处理，缺失租约回退 entry 租约与 `claimed_at`；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
 
-`status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。
+`status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。SessionStart 使用跳过全量指纹扫描的轻量摘要（`fingerprint_checked=false`），`test_command` 给出契约首条测试命令。
 
 `trusted-change` 的 CLI 回退链依次探测 PATH、`CLAUDE_PLUGIN_ROOT`、安装缓存最新版本与 `installed_plugins.json` 的 `installPath`。`contract init --stdin-json` 只对单引号定界符（`<<'JSON'`）的 heredoc 正文按数据对待：只有主会话的单条受控 CLI 调用可跳过禁止路径字面量扫描；启动器路径必须落在项目 `plugin/scripts`、`CLAUDE_PLUGIN_ROOT`、安装缓存或 `installPath`，子代理不享受豁免；未加引号/双引号定界符、尾随 `;`、`&&`、管道、重定向、注释或引号内的伪 heredoc 仍按普通 shell 拒绝。
 
 ## Hook 矩阵
 
-- `SessionStart`：绑定/刷新会话，注入流程提示；其他会话提示 `resume --force` 续跑或 `arm --takeover` 新建；`source=clear` 在非锁超时且确认 owner 后失活。
+- `SessionStart`：绑定/刷新会话，注入紧凑恢复摘要（kind/task、stage、gate/review、证据计数，树任务含节点计数、blocked、lease_expired、attempts_exhausted、audit/semantic 与唯一下一步）；`source=compact` 与 `startup` 一致且不改 owner；其他会话提示 `resume --force` 续跑或 `arm --takeover` 新建；`source=clear` 在非锁超时且确认 owner 后失活。
 - `SubagentStart`：reviewer 注入轮次、bundle 与 bundle sha；worker 认领节点；auditor 注入树路径与被审计树 sha。
 - `PreToolUse`：契约确认、编辑范围、状态目录与 `.git` 保护、冻结测试文件、只读代理写入拒绝；worker 必须绑定 running 节点且路径同时在节点与契约范围内；Bash/PowerShell 的 git 写命令与受保护路径 shell 写入拒绝。主会话的单条受控 CLI 状态操作可豁免 heredoc 字面量扫描。
 - `PostToolUse`/`PostToolUseFailure`：记录 edit 证据、ownership 与契约精确测试证据；事件时间与节点归属在 freeze 时冻结；测试输出保留头尾各 512 KiB；处理器始终返回 `{}`。

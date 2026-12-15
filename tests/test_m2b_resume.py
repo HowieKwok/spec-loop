@@ -32,6 +32,8 @@ PRODUCTS = (
     state.REPORT,
     "review-bundle.md",
     "review-text.md",
+    "ownership.json",
+    "fingerprints.json",
 )
 
 
@@ -311,31 +313,78 @@ class ResumeTest(unittest.TestCase):
         root = self.make_task()
         own_by(root, "old")
         (state_dir(root) / state.CONTRACT).write_text("{bad", encoding="utf-8")
-        with self.assertRaises(state.ResumeError):
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
+        with self.assertRaises(state.ResumeError) as caught:
             state.resume_task(root, "new", force=True)
+        self.assertIn("contract.json is corrupt", str(caught.exception))
         self.assertEqual(state.read_mode(root)["session_id"], "old")
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
 
     def test_resume_corrupt_tree_rejected(self):
         root = self.make_task()
         own_by(root, "old")
         (state_dir(root) / state.TREE).write_text("{bad", encoding="utf-8")
-        with self.assertRaises(state.ResumeError):
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
+        with self.assertRaises(state.ResumeError) as caught:
             state.resume_task(root, "new", force=True)
+        self.assertIn("tree.json is corrupt", str(caught.exception))
         self.assertEqual(state.read_mode(root)["session_id"], "old")
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
+
+    def test_resume_cross_owner_corrupt_contract_reports_corruption_first(self):
+        # 损坏 JSON 的校验先于 owner/--force 校验：即使未带 --force 也报 corrupt。
+        root = self.make_task()
+        own_by(root, "old")
+        (state_dir(root) / state.CONTRACT).write_text("{bad", encoding="utf-8")
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
+        with self.assertRaises(state.ResumeError) as caught:
+            state.resume_task(root, "new")
+        message = str(caught.exception)
+        self.assertIn("contract.json is corrupt", message)
+        self.assertNotIn("force", message)
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
+
+    def test_resume_cross_owner_corrupt_tree_reports_corruption_first(self):
+        root = self.make_task()
+        own_by(root, "old")
+        (state_dir(root) / state.TREE).write_text("{bad", encoding="utf-8")
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
+        with self.assertRaises(state.ResumeError) as caught:
+            state.resume_task(root, "new")
+        message = str(caught.exception)
+        self.assertIn("tree.json is corrupt", message)
+        self.assertNotIn("force", message)
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
 
     def test_resume_same_owner_corrupt_tree_rejected(self):
         root = self.make_task()
         (state_dir(root) / state.TREE).write_text("{bad", encoding="utf-8")
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
         with self.assertRaises(state.ResumeError):
             state.resume_task(root, "s")
         self.assertEqual(state.read_mode(root)["session_id"], "s")
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
 
     def test_resume_same_owner_corrupt_contract_rejected(self):
         root = self.make_task()
         (state_dir(root) / state.CONTRACT).write_text("{bad", encoding="utf-8")
+        mode_bytes = (state_dir(root) / state.MODE).read_bytes()
+        before = snapshot(root)
         with self.assertRaises(state.ResumeError):
             state.resume_task(root, "s")
         self.assertEqual(state.read_mode(root)["session_id"], "s")
+        self.assertEqual((state_dir(root) / state.MODE).read_bytes(), mode_bytes)
+        self.assertEqual(snapshot(root), before)
 
     def test_resume_live_guard_only_for_tree(self):
         root = self.make_task(kind="change")
@@ -414,6 +463,7 @@ class ResumeTest(unittest.TestCase):
         state.store(root).write(state.TREE, value)
         own_by(root, "old")
         results = []
+        spawned = []
 
         def guard():
             def attempt():
@@ -431,7 +481,8 @@ class ResumeTest(unittest.TestCase):
                     )
                 )
 
-            thread = threading.Thread(target=attempt)
+            thread = threading.Thread(target=attempt, daemon=True)
+            spawned.append(thread)
             thread.start()
             thread.join(timeout=2)
             return ["n1"]
@@ -441,6 +492,10 @@ class ResumeTest(unittest.TestCase):
                 state.resume_task(
                     root, "new", force=True, live_guard=guard
                 )
+        # 锁释放后确认线程最终结束，避免慢机依赖 join(2) 的偶发结果。
+        self.assertEqual(len(spawned), 1)
+        spawned[0].join(timeout=10)
+        self.assertFalse(spawned[0].is_alive())
         self.assertTrue(results)
         self.assertIn("锁超时", context_text(results[0]))
         value = state.read_json(root, state.TREE)
