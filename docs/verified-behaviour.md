@@ -7,7 +7,7 @@
 | 项 | 值 |
 |---|---|
 | Claude Code | 2.1.332 |
-| 验证日期 | 2026-12-12（初版）、2026-12-13（事件探针与 E2E 收口）、2026-12-14（M2c compact 实测） |
+| 验证日期 | 2026-12-12（初版）、2026-12-13（事件探针与 E2E 收口）、2026-12-14（M2c compact 实测）、2026-12-15（M3a validate 复验） |
 | OS | Windows 11 Pro |
 | Python | 3.11.9 |
 | 探针 | `tests/probe/plugin`、`tests/probe/p3_plugin`；临时项目在 `%TEMP%\spec-loop-p3-*` |
@@ -55,7 +55,7 @@
 ### 安装
 
 - 本地 marketplace add + `install spec-loop@spec-loop` 成功；安装缓存在 `~/.claude/plugins/cache/spec-loop/spec-loop/0.1.0/`，只含 `plugin/` 内容，不含 `tests/`、`docs/`、`.git`。
-- `claude plugin validate . --strict --json`（marketplace）实测 `success=true`、`errors=[]`、`warnings=[]`；插件级 `claude plugin validate plugin --strict --json` 为 `success=true`，仅有非阻断 `ICON_MISSING` 警告（2026-12-13）；M2c 改动后 2026-12-14 复验 marketplace `success=true`、`strict=true`、`errors=[]`、`warnings=[]`。
+- `claude plugin validate . --strict --json`（marketplace）实测 `success=true`、`errors=[]`、`warnings=[]`；插件级 `claude plugin validate plugin --strict --json` 为 `success=true`，仅有非阻断 `ICON_MISSING` 警告（2026-12-13）；M2c 改动后 2026-12-14 复验 marketplace `success=true`、`strict=true`、`errors=[]`、`warnings=[]`；M3a 改动后 2026-12-15 复验 marketplace `success=true`、`strict=true`、`errors=[]`、`warnings=[]`。
 
 ### 受控 CLI 与 shell 守卫（2026-12-13）
 

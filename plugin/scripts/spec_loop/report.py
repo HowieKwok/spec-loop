@@ -72,12 +72,9 @@ def _test_evidence(contract_value, items):
             item = _latest(items, command)
             rows.append((command, item))
         return rows, []
-    checks = [
-        item
-        for item in items
-        if item.get("kind") == "check" and item.get("outcome") == "pass"
-    ]
-    return [], checks
+    # 与 gate 一致：非测试模式只认最新一条 check 证据。
+    checks = [item for item in items if item.get("kind") == "check"]
+    return [], ([checks[-1]] if checks else [])
 
 
 def _grade(gate_result, verification):
@@ -124,10 +121,21 @@ def build(root):
         stale.append("tree_sha256")
     if gate.get("audit_sha256") != (_sha_json(audit_value) if audit_value else None):
         stale.append("audit_sha256")
-    if verification == "test" and any(
-        not item or item.get("outcome") != "pass" for _, item in test_rows
-    ):
-        stale.append("latest test evidence")
+    if verification == "test":
+        if any(
+            not item or item.get("outcome") != "pass" for _, item in test_rows
+        ):
+            stale.append("latest test evidence")
+    else:
+        latest = check_items[0] if check_items else None
+        if latest is None:
+            stale.append("latest check evidence")
+        elif latest.get("outcome") != "pass":
+            stale.append("latest check outcome=%s" % latest.get("outcome"))
+        elif latest.get("diff_sha256") != fp.get("diff_sha256"):
+            stale.append("latest check fingerprint")
+        elif not str(latest.get("output_summary") or "").strip():
+            stale.append("latest check summary")
     gate_result = gate.get("result")
     if stale:
         gate_result = "fail"
@@ -170,7 +178,10 @@ def build(root):
                 parts.append("%s: 缺失" % command)
         evidence_text = "; ".join(parts) or "缺失"
     else:
-        evidence_text = ", ".join(str(item.get("id")) for item in check_items) or "缺失"
+        evidence_text = ", ".join(
+            "%s (%s)" % (item.get("id"), item.get("outcome"))
+            for item in check_items
+        ) or "缺失"
     red_text = ""
     if contract_value.get("red_required"):
         red_id = contract_value.get("red_evidence_id")
@@ -265,6 +276,12 @@ def build(root):
             )
     else:
         lines.append("- verification_mode=%s；证据: %s\n" % (_cell(verification), _cell(evidence_text)))
+        if check_items:
+            latest = check_items[0]
+            match = latest.get("diff_sha256") == fp.get("diff_sha256")
+            lines.append(
+                "- 最新 check 指纹匹配: %s\n" % ("是" if match else "否（旧指纹）")
+            )
 
     lines.append("\n- 审查状态: %s，blockers=%s\n" % (_cell(review.get("status")), _cell(review.get("blockers"))))
     if review.get("need_context"):

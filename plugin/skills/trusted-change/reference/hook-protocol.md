@@ -31,6 +31,8 @@
 - 所有状态写入只经过 `spec-loop` CLI 或 Hook；模型不要手写。
 - `resume --force` 只切换 owner 会话并刷新激活时间，保留 contract/evidence/review/gate/tree/audit；同会话 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`；live 阻断只对 `kind=tree` 生效。resume 后自动 `tree reclaim` 过期节点；无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时 CLI 仍输出 `resumed=true` 与 `reclaim.error`，返回 1 但 owner 切换已生效。contract/tree JSON 损坏时 resume 抛错，不按缺失处理；损坏校验先于 owner/`--force` 校验，失败时 mode 字节与任务产物不变。`arm --takeover` 仍是归档旧任务并新建 task。
 - `spec-loop verify [--json]` 复用 gate 的 `evaluate` 只读判定：pass 退出 0，fail 退出 1，未激活或非 owner 退出 2；不写 `gate.json`、不改 revision，也不改变 Stop 门禁行为。
+- `evidence record --kind check --outcome pass|fail|unknown --summary TEXT` 绑定当前指纹追加 kind=check 证据；空 summary、未激活、契约未确认或非法 kind/outcome 拒绝且不写 evidence。gate 与 report 非测试模式只认最新一条 check 证据：必须是当前指纹下 `outcome=pass` 且说明非空；后续 `unknown`/`fail` 会覆盖更早 pass，`unknown`/`fail` 永不算通过。
+- `review reset --yes --reason TEXT` 仅允许当前契约（`review.contract_hash` 匹配）的 `escalated`/`failed` 审查，每个契约最多 1 次；记录 actor/time/reason/previous_status/previous_round/previous_context_round，将 `round`/`context_round` 归零，旧 `review-text.md` 备份到临时名、写入成功后才删除并清除旧文本指针，状态置为 `reset`；之后必须重新 `bundle build` 才能 `review record`。`escalated` 始终阻断 `bundle build`，改契约后旧审查既不能 reset 也不能重建，需 `arm --takeover` 新建任务；合法 reset 后再改契约可直接重建新 pending。bundle 含递增 `review generation`，保证 reset 后新 bundle sha 不同，旧审查文本不可复用。
 - 写入是临时文件加原子替换；每项目一把锁。
 - `PostToolUse` 与 `PostToolUseFailure` 可入队；带上下文或阻断答案的事件等锁。
 - 错误日志在用户级目录，不写项目内。
@@ -100,5 +102,5 @@
 - 受控 CLI 豁免只认单条简单调用，且只接受单引号定界符 `<<'JSON'` 的 heredoc；伪造启动器路径、未加引号/双引号定界符、注释或引号内的 heredoc 标记、拼接与重定向仍拒绝；PATH 上的 `spec-loop` 无法核验归属。
 - 启动器路径与 `HOME` 中的 MSYS `/c/...`、反斜杠 `installPath` 会归一化为 Windows 绝对路径；归一化只影响信任匹配，不改变实际执行的 shell 命令。
 - Windows 的 `0700/0600` 是尽力而为，不承诺 ACL。
-- static/manual 目前没有 `kind=check` 证据入口；需要时先补 CLI/Hook，再用该模式。
+- static/manual 证据来自 CLI `evidence record --kind check`，不是自动测试；Hook 不自动生成 check 证据。
 - tree 的并行派发与 ownership 仍属 best-effort；bundle 已拼入节点摘要与 covers；worker/auditor 语义审计正文已实现，但真实并行会话未完整实测。

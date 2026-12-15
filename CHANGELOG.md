@@ -13,6 +13,8 @@
 - `spec-loop verify [--json]`：只读复用 gate 判定，pass 退出 0、fail 退出 1、未激活或非 owner 退出 2；不写 `gate.json`、不改 revision；加入受控 CLI 白名单。
 - SessionStart 活跃任务恢复摘要：kind/task、stage、gate/review、证据计数与唯一下一步；树任务含节点计数、blocked、lease_expired、attempts_exhausted、audit/semantic；`source=compact` 与 `startup` 一致且不改 owner。
 - 新增 `session_start_compact.json` 脱敏 fixture 与 `docs/verified-behaviour.md` 的 compact 实测记录（`claude -p --continue "/compact"`，payload 带 `prompt_id`、`model`）。
+- 新增 `spec-loop evidence record --kind check --outcome pass|fail|unknown --summary TEXT`：为 static/manual 记录绑定当前指纹的检查证据，空 summary/未激活/契约未确认/非法参数拒绝。
+- 新增 `spec-loop review reset --yes --reason TEXT`：仅允许当前契约 escalated/failed 审查，每契约最多 1 次，记录 actor/time/reason/previous_status 并置 `reset`；reset 历史跨 bundle 保留，必须重建 bundle 才能再 `review record`。
 
 ### Fixed
 
@@ -62,6 +64,9 @@
 - resume 损坏 JSON 错误优先级固定为 corrupt 优先于 owner/`--force`，文档与测试同步；同 owner 损坏用例断言 mode 字节与产物快照不变；并发 claim 线程在锁释放后 join 并断言已结束。
 - SessionStart 树任务下一步先按节点状态（租约过期、重试耗尽、依赖阻塞、pending、running、failed、blocked）给出动作，等全部节点 done 后再检查 audit/semantic；损坏的 `tree.json` 输出 `tree=error`，不再建议覆盖式 `tree init`。
 - `status_summary` 与 `tree.status` 对不可哈希或非字符串节点状态、`allowed_paths`/`test_commands` 显式 null 做容错；摘要异常时 SessionStart 降级为安全提示，不阻断会话。
+- SessionStart 下一步对 `review=reset` 提示先 `bundle build` 再启动新审查；contract/review-bundle/hook-protocol 参考移除 static/manual 无证据入口的过时说明。
+- 非测试模式 gate 与 report 改为只认最新一条 check 证据，后续 fail/unknown 不再被更早 pass 掩盖；重新记录 pass 才恢复。
+- `escalated` 始终阻断 `bundle build`，且 reset 要求 `review.contract_hash` 匹配当前契约；改契约后旧审查不能 reset/重建，需 `arm --takeover` 新建任务。reset 记录 previous_round/previous_context_round 并归零轮次预算，旧 `review-text.md` 先备份、写入失败自动恢复；bundle 引入递增 `review generation`，reset 后旧审查文本不可复用。SessionStart 对 reset（含树任务）优先提示重建 bundle。
 
 ### Tests
 
@@ -86,6 +91,7 @@
 - 新增 M2a 连续性用例：freeze 事件时间/节点归属、迟到证据回绑与窗口、租约/回收、活跃租约不抢、attempts 上限、CLI reclaim、排空预算。
 - 新增 M2b resume 用例：跨 owner force 校验、同 owner no-op、ownerless 绑定、inactive 拒绝、产物字节不变、无 archive、过期树节点回收、CLI 退出码与 SessionStart 提示。
 - 新增 M2c 用例：SessionStart change/tree 摘要、下一步映射、锁超时不写状态、compact 与 startup 一致且不改 owner、compact 真实 payload fixture；`verify` pass/fail/unarmed/非 owner、与 gate checks 一致、不写 `gate.json`/不改 revision、树缺审计失败。
+- 新增 M3a 用例：`evidence record` 指纹绑定/空说明/非法参数/未激活拒绝、static/manual gate 接受矩阵与最新 check 优先、report 最新 check 过期判定；`review reset` 成功记录、缺 `--yes`/空 reason/非 escalated|failed/未确认拒绝/每契约上限、reset 后 `review record` 拒绝、新 bundle 保留历史、契约变更后仍需显式 reset、SessionStart reset 提示。
 
 ## 0.1.0 — 2026-12-12
 

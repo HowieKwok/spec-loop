@@ -61,8 +61,10 @@ spec-loop off
 spec-loop resume --force
 spec-loop clean --yes --remove-exclude
 spec-loop evidence list --json
+spec-loop evidence record --kind check --outcome pass --summary "人工核对通过"
 spec-loop bundle build --context src/app.py
 spec-loop review record --file review.txt
+spec-loop review reset --yes --reason "用户确认重新审查"
 spec-loop gate
 spec-loop gate show
 spec-loop verify
@@ -77,6 +79,8 @@ spec-loop tree close
 `arm` 要求 git 工作树与 HEAD；脏树需 `--allow-dirty`；新建任务并在已有活跃任务时需 `--takeover`（归档旧任务）。`resume --force` 只切换 owner 会话，保留 contract/evidence/review/gate/tree/audit，不归档、不新建 task；同会话 resume 为 no-op，inactive 任务拒绝。resume 不修复已变化的 HEAD/指纹，gate 仍按当前状态判断。树任务有 live worker 时默认拒绝，探测与 owner 切换在同一 state 锁内；需先停旧会话或显式 `--allow-live-workers`。live 阻断只对 `kind=tree` 生效。`kind=tree` 但尚无 `tree.json` 时跳过 reclaim；reclaim 抛 OSError/其他异常时仍输出 `resumed=true` 与 `reclaim.error`，退出码 1，重跑 `tree reclaim`。contract/tree JSON 损坏时 resume 抛错，不把它当作缺失；损坏校验先于 owner/`--force` 校验，失败时 mode 与任务产物不变。`contract init` 只写草稿，`confirm --yes` 才确认。`clean --yes` 才删除状态，活跃任务需 `--force`。`gate` 写 `gate.json` 并以 1 表示未通过；`gate show` 只读全部检查项；`verify` 与 gate 同判定但只读，不写 `gate.json`、不改 revision，pass 退出 0、fail 退出 1、未激活或非 owner 退出 2。`report build` 需要先有 `gate.json`。`tree init --dry-run` 只校验结构，不写状态；正式 `tree init` 要求活跃 `kind=tree` 任务。`tree close` 在状态锁内重跑 gate，未通过即拒绝；树 gate 要求 `audit.semantic` 为同树 PASS，缺失、FAIL 或 stale 都阻断。`tree reclaim` 回收租约过期的 running 节点并清除旧绑定；显式非法或非有限租约按已过期处理，缺失租约回退 entry 租约与 `claimed_at`；`attempts` 上限为 3，超限节点标记 blocked。放弃树任务用 `off`/`clean`，不要用 close 绕过门禁。
 
 `status --json` 的 `phase` 只表示契约阶段（`init`/`red`）；`stage` 表示流程阶段（`contract`/`change`/`review`/`gate`/`report`）。无契约时 `stage` 为 `null`。SessionStart 使用跳过全量指纹扫描的轻量摘要（`fingerprint_checked=false`），`test_command` 给出契约首条测试命令。
+
+`evidence record --kind check --outcome pass|fail|unknown --summary TEXT` 为 `static`/`manual` 记录当前指纹下的检查证据；空 summary、未激活或契约未确认会拒绝，`fail`/`unknown` 永不算通过。gate 与 report 都只认最新一条 check 证据，后续 fail/unknown 会覆盖更早的 pass。`review reset --yes --reason TEXT` 仅允许当前契约的 `escalated`/`failed` 审查，每个契约最多 1 次；记录 actor/time/reason/previous_status/previous_round/previous_context_round，归零 round/context_round，删除旧 `review-text.md` 与旧文本指针并置为 `reset`，之后必须重新 `bundle build` 生成 round=1 的 pending 审查。`escalated` 始终阻断 `bundle build`，改契约哈希后旧审查既不能 reset 也不能重建，需 `arm --takeover` 新建任务。新 bundle 含递增 `review generation`，旧审查文本不可复用。
 
 `trusted-change` 的 CLI 回退链依次探测 PATH、`CLAUDE_PLUGIN_ROOT`、安装缓存最新版本与 `installed_plugins.json` 的 `installPath`。`contract init --stdin-json` 只对单引号定界符（`<<'JSON'`）的 heredoc 正文按数据对待：只有主会话的单条受控 CLI 调用可跳过禁止路径字面量扫描；启动器路径必须落在项目 `plugin/scripts`、`CLAUDE_PLUGIN_ROOT`、安装缓存或 `installPath`，子代理不享受豁免；未加引号/双引号定界符、尾随 `;`、`&&`、管道、重定向、注释或引号内的伪 heredoc 仍按普通 shell 拒绝。
 

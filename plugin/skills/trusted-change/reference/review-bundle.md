@@ -83,6 +83,8 @@ VERDICT: PASS|BLOCK
 - 未自动落盘时，主会话把审查者最后一条消息原文通过 `$SL review record --stdin` 或 `--file` 写入；不要改写。
 - 实质 `round` 最多 2 轮；第一次 `NEED_CONTEXT` 可补一次上下文复审，第二次 `NEED_CONTEXT` 即 `escalated`，不再启动。
 - 每次修复后重新跑测试、重建 bundle、重新审查；旧 bundle 的审查文本不能复用。
+- 审查 `escalated` 或 `failed` 后，用户确认可重开一次：`$SL review reset --yes --reason "原因"`。仅当前契约、每个契约最多 1 次；记录 actor/time/reason/previous_status/previous_round/previous_context_round；reset 将 `round`、`context_round` 归零以重开完整审查预算，旧 `review-text.md` 先移到备份、写入成功后才删除（写入失败自动恢复），并清除旧文本指针、把 `status` 置为 `reset`；之后 `review record` 拒绝，必须重新 `$SL bundle build` 生成 round=1 的新 pending 审查。
+- `escalated` 始终阻断 `bundle build`，reset 也要求 `review.contract_hash` 等于当前契约；升级后若改过契约，旧审查既不能 reset 也不能重建，需用 `$SL arm --takeover` 新建任务。合法 reset 之后再改契约可直接重建新 pending（reset 历史保留）。新 bundle 含递增的 `review generation` 内容，即使代码与指纹不变也会改变 `bundle_sha256`，旧审查文本无法复用。
 
 ## 审查负面清单
 

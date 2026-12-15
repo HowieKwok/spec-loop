@@ -502,6 +502,9 @@ def _session_next_action(summary, tree_info=None, tree_doc=None, tree_corrupt=Fa
         return "编写契约并运行 spec-loop contract init"
     if stage == "contract":
         return "确认契约后运行 spec-loop contract confirm --yes"
+    review_status = review.get("status")
+    if review_status == "reset":
+        return "运行 spec-loop bundle build 重建审查包，再启动 spec-loop:adversarial-reviewer 新审查"
     if kind == "tree":
         if tree_corrupt:
             return "检查并修复损坏的 tree.json；不要重新初始化覆盖"
@@ -552,7 +555,6 @@ def _session_next_action(summary, tree_info=None, tree_doc=None, tree_corrupt=Fa
             ):
                 return "运行 spec-loop tree audit，再启动 tree-auditor 语义审计"
             return "启动 spec-loop:tree-auditor 完成同树语义审计"
-    review_status = review.get("status")
     if review_status == "pending":
         return "启动 spec-loop:adversarial-reviewer 独立审查当前 bundle"
     if review_status == "need_context":

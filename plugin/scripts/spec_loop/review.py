@@ -3,6 +3,7 @@
 import hashlib
 import re
 import time
+from pathlib import Path
 
 from . import state
 from .mode import is_active
@@ -10,6 +11,9 @@ from .mode import is_active
 VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|BLOCK)\s*$")
 NEED_RE = re.compile(r"^NEED_CONTEXT:\s*(.+)$")
 REVIEWED_RE = re.compile(r"^REVIEWED_BUNDLE_SHA256:\s*(\S+)\s*$")
+
+
+MAX_RESETS = 1
 
 
 class ReviewError(ValueError):
@@ -116,6 +120,114 @@ def record(root, text, agent_id=None, session_id=None, locked=False):
         if not got:
             raise ReviewError("state is busy; retry")
         return _record_locked(root, text, agent_id=agent_id, session_id=session_id)
+
+
+def _reset_locked(root, reason, actor=None, session_id=None):
+    review = state.read_json(root, state.REVIEW)
+    if not review:
+        raise ReviewError("review.json not found")
+    mode = state.read_mode(root)
+    contract = state.read_contract(root)
+    if not is_active(
+        mode,
+        session_id or (mode or {}).get("session_id"),
+        project_root=root,
+    ):
+        raise ReviewError("spec-loop is not active in this project")
+    if not contract or not contract.get("confirmed_at"):
+        raise ReviewError("contract is not confirmed")
+    if contract.get("task_id") != (mode or {}).get("task_id"):
+        raise ReviewError("contract belongs to another task")
+    if review.get("task_id") and review["task_id"] != (mode or {}).get("task_id"):
+        raise ReviewError("review belongs to another task")
+    status = review.get("status")
+    if status not in ("escalated", "failed"):
+        raise ReviewError("review reset only allowed for escalated or failed status")
+    current_hash = contract.get("hash")
+    if review.get("contract_hash") != current_hash:
+        raise ReviewError("review contract_hash mismatch")
+    resets = review.get("resets")
+    if not isinstance(resets, list):
+        resets = []
+    used = sum(
+        1
+        for item in resets
+        if isinstance(item, dict)
+        and item.get("contract_hash") == current_hash
+    )
+    if used >= MAX_RESETS:
+        raise ReviewError(
+            "review reset limit reached for this contract (%d)" % MAX_RESETS
+        )
+    old_text = Path(state.state_dir(root)) / "review-text.md"
+    backup = old_text.with_name(
+        "review-text.%d.bak" % int(review.get("revision") or 0)
+    )
+    moved = False
+    if old_text.exists():
+        try:
+            old_text.replace(backup)
+            moved = True
+        except OSError as exc:
+            raise ReviewError("cannot move old review text: %s" % exc)
+    now = time.time()
+    entry = {
+        "actor": str(actor or "cli"),
+        "time": now,
+        "reason": reason,
+        "previous_status": status,
+        "previous_round": review.get("round"),
+        "previous_context_round": review.get("context_round"),
+        "contract_hash": current_hash,
+    }
+    updated = dict(review)
+    updated["status"] = "reset"
+    updated["verdict"] = None
+    updated["blockers"] = 0
+    updated["need_context"] = []
+    updated["round"] = 0
+    updated["context_round"] = 0
+    updated.pop("error", None)
+    updated.pop("text_path", None)
+    updated.pop("text_sha256", None)
+    updated["resets"] = resets + [entry]
+    updated["updated_at"] = now
+    updated["revision"] = int(review.get("revision") or 0) + 1
+    try:
+        state.store(root).write(state.REVIEW, updated)
+    except Exception:
+        if moved:
+            try:
+                backup.replace(old_text)
+            except OSError:
+                pass
+        raise
+    if moved:
+        try:
+            backup.unlink()
+        except OSError:
+            pass
+    return updated
+
+
+def reset(root, reason=None, yes=False, actor=None, session_id=None):
+    """escalated/failed 审查显式重置；需新 bundle 与新审查。"""
+    if not yes:
+        raise ReviewError("review reset requires --yes after user confirmation")
+    text = str(reason or "").strip()
+    if not text:
+        raise ReviewError("review reset requires a non-empty --reason")
+    pre_mode = state.read_mode(root)
+    if not is_active(
+        pre_mode,
+        session_id or (pre_mode or {}).get("session_id"),
+        project_root=root,
+    ):
+        raise ReviewError("spec-loop is not active in this project")
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise ReviewError("state is busy; retry")
+        return _reset_locked(root, text, actor=actor, session_id=session_id)
 
 
 def mark_failed(root, reason=None):

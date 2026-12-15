@@ -227,7 +227,7 @@ def _limits(max_diff, max_untracked, max_context):
             raise BundleError("%s must be between 1 and %d" % (name, hard))
 
 
-def _plan_review(root, task_id, contract_hash, diff_sha, bundle_sha, bundle_bytes, large):
+def _plan_review(root, task_id, contract_hash, diff_sha, bundle_sha, bundle_bytes, large, generation=1):
     old = state.read_json(root, state.REVIEW) or {}
     status = old.get("status")
     if status == "escalated":
@@ -266,6 +266,10 @@ def _plan_review(root, task_id, contract_hash, diff_sha, bundle_sha, bundle_byte
         "bundle_bytes": bundle_bytes,
         "need_context": [],
         "large_bundle": bool(large),
+        "generation": generation,
+        "resets": (
+            old.get("resets") if isinstance(old.get("resets"), list) else []
+        ),
         "updated_at": time.time(),
         "revision": int(old.get("revision") or 0) + 1,
     }
@@ -297,6 +301,16 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             raise BundleError("contract hash mismatch")
         if contract.get("confirmed_hash") and contract["confirmed_hash"] != contract.get("hash"):
             raise BundleError("contract confirmed_hash mismatch")
+        old_review = state.read_json(root, state.REVIEW) or {}
+        old_resets = old_review.get("resets")
+        if not isinstance(old_resets, list):
+            old_resets = []
+        generation = 1 + sum(
+            1
+            for item in old_resets
+            if isinstance(item, dict)
+            and item.get("contract_hash") == contract.get("hash")
+        )
         requirement = state.store(root).path(state.REQUIREMENT)
         try:
             requirement_text = Path(requirement).read_text(encoding="utf-8")
@@ -388,6 +402,8 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             _fence(contract_body),
             "\n\n",
             tree_body,
+            "## 审查代次\n\n",
+            "generation: %d\n\n" % generation,
             "## 变更文件\n\n",
             changed_list or "(none)",
             "\n\n## git diff HEAD\n\n",
@@ -419,6 +435,7 @@ def build(root, context_paths=(), max_diff=DEFAULT_DIFF, max_untracked=DEFAULT_U
             digest,
             len(text.encode("utf-8")),
             large,
+            generation,
         )
         old_bundle = Path(target).read_bytes() if Path(target).exists() else None
         _write_atomic(target, text)

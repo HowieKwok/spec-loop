@@ -313,6 +313,19 @@ def cmd_evidence_list(args, env, stdout):
     return 0
 
 
+def cmd_evidence_record(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    item = evidence_mod.record_check(
+        root,
+        args.kind,
+        args.outcome,
+        args.summary,
+        session_id=env.get("CLAUDE_CODE_SESSION_ID"),
+    )
+    _print(stdout, item)
+    return 0
+
+
 def cmd_bundle_build(args, env, stdout):
     root = _project(args.cwd or os.getcwd())
     result = bundle_mod.build(
@@ -340,6 +353,20 @@ def cmd_review_record(args, env, stdout):
         raise CliError("review record requires --file or --stdin")
     result = review_mod.record(
         root, text, agent_id=args.agent, session_id=env.get("CLAUDE_CODE_SESSION_ID")
+    )
+    _print(stdout, result)
+    return 0
+
+
+def cmd_review_reset(args, env, stdout):
+    root = _project(args.cwd or os.getcwd())
+    session = env.get("CLAUDE_CODE_SESSION_ID")
+    result = review_mod.reset(
+        root,
+        reason=args.reason,
+        yes=args.yes,
+        actor=session or "cli",
+        session_id=session,
     )
     _print(stdout, result)
     return 0
@@ -580,6 +607,11 @@ def build_parser():
     evlist.add_argument("--json", action="store_true")
     evlist.add_argument("--limit", type=int)
     evlist.set_defaults(func=cmd_evidence_list)
+    evrec = evsub.add_parser("record")
+    evrec.add_argument("--kind", required=True)
+    evrec.add_argument("--outcome", required=True)
+    evrec.add_argument("--summary", required=True)
+    evrec.set_defaults(func=cmd_evidence_record)
 
     bun = sub.add_parser("bundle", help="review bundle")
     bsub = bun.add_subparsers(dest="bundle_command", required=True)
@@ -598,6 +630,10 @@ def build_parser():
     source.add_argument("--stdin", dest="stdin_text", action="store_true")
     rrecord.add_argument("--agent")
     rrecord.set_defaults(func=cmd_review_record)
+    rreset = rsub.add_parser("reset")
+    rreset.add_argument("--yes", action="store_true")
+    rreset.add_argument("--reason")
+    rreset.set_defaults(func=cmd_review_reset)
 
     gate = sub.add_parser("gate", help="run delivery gate")
     gate.add_argument("--json", action="store_true")

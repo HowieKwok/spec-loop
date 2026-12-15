@@ -178,20 +178,25 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
                 else:
                     test_detail += "%s=%s; " % (command, item.get("id"))
         else:
-            candidates = [
-                item
-                for item in items
-                if item.get("kind") == "check"
-                and item.get("outcome") == "pass"
-                and item.get("diff_sha256") == fp.get("diff_sha256")
-                and str(item.get("output_summary") or "").strip()
+            # 只认最新一条 check 证据：后续 fail/unknown 不得被更早的 pass 掩盖。
+            check_items = [
+                item for item in items if item.get("kind") == "check"
             ]
-            if not candidates:
-                test_problems.append("no passing check evidence with explanation")
-            else:
-                test_detail = "check evidence: %s" % ", ".join(
-                    str(item.get("id")) for item in candidates
+            latest = check_items[-1] if check_items else None
+            if latest is None:
+                test_problems.append(
+                    "no check evidence; run spec-loop evidence record --kind check"
                 )
+            elif latest.get("outcome") != "pass":
+                test_problems.append(
+                    "latest check outcome=%s" % latest.get("outcome")
+                )
+            elif latest.get("diff_sha256") != fp.get("diff_sha256"):
+                test_problems.append("latest check has stale fingerprint")
+            elif not str(latest.get("output_summary") or "").strip():
+                test_problems.append("latest check has empty summary")
+            else:
+                test_detail = "check evidence: %s" % latest.get("id")
         add(
             "tests",
             not test_problems,

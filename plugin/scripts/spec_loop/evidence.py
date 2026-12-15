@@ -1,8 +1,10 @@
 """P2b1 证据：读取、摘要、bundle 文本与 Hook 落盘。"""
 
+import time
 import uuid
 
-from . import state
+from . import fingerprint, state
+from .mode import is_active
 
 FAIL_LIMIT = 8 * 1024
 LOG_LIMIT = 512 * 1024
@@ -17,6 +19,61 @@ def record(root, item):
     """追加一条证据；Hook 与 CLI 共用同一写盘路径。"""
     state.store(root).append(state.EVIDENCE, item)
     return item
+
+
+def _precheck(root, session_id=None):
+    mode = state.read_mode(root)
+    if not is_active(
+        mode,
+        session_id or (mode or {}).get("session_id"),
+        project_root=root,
+    ):
+        raise EvidenceError("spec-loop is not active in this project")
+    contract = state.read_contract(root)
+    if not contract or not contract.get("confirmed_at"):
+        raise EvidenceError("contract is not confirmed")
+    if contract.get("task_id") != (mode or {}).get("task_id"):
+        raise EvidenceError("contract belongs to another task")
+    return mode, contract
+
+
+def record_check(root, kind, outcome, summary, session_id=None):
+    """记录 static/manual 检查证据，绑定当前指纹。"""
+    if kind != "check":
+        raise EvidenceError("kind must be check")
+    if outcome not in ("pass", "fail", "unknown"):
+        raise EvidenceError("outcome must be pass, fail or unknown")
+    text = str(summary or "").strip()
+    if not text:
+        raise EvidenceError("summary must be non-empty")
+    _precheck(root, session_id)
+    with state.store(root).locked("state", timeout=5.0) as got:
+        if not got:
+            raise EvidenceError("state is busy; retry")
+        _precheck(root, session_id)
+        try:
+            fp = fingerprint.code_fingerprint(root)
+        except Exception as exc:
+            raise EvidenceError("cannot compute current fingerprint: %s" % exc)
+        if not fp.get("diff_sha256"):
+            raise EvidenceError("cannot compute current diff fingerprint")
+        item = {
+            "id": new_id("check"),
+            "kind": "check",
+            "test_id": "check",
+            "command": "manual",
+            "outcome": outcome,
+            "exit_code": None,
+            "diff_sha256": fp.get("diff_sha256"),
+            "git_head": fp.get("git_head"),
+            "output_summary": output_excerpt(text),
+            "output_file": None,
+            "agent_id": None,
+            "node_id": None,
+            "timestamp": time.time(),
+        }
+        record(root, item)
+        return item
 
 
 def _clip(data, limit):

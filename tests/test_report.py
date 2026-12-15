@@ -154,6 +154,52 @@ class ReportTest(unittest.TestCase):
             text = pathlib.Path(result["path"]).read_text(encoding="utf-8")
             self.assertIn("人工", text)
 
+    def test_manual_latest_check_governs_report_staleness(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            _, _, fp = setup_task(root, verification_mode="manual", test_commands=())
+            run_gate(root, fp)
+            state.store(root).append(
+                state.EVIDENCE,
+                {
+                    "id": "c-fail",
+                    "kind": "check",
+                    "test_id": "check",
+                    "command": "manual",
+                    "outcome": "fail",
+                    "diff_sha256": "fp",
+                    "output_summary": "manual check failed",
+                    "timestamp": 2,
+                },
+            )
+            result = build_report(root, fp)
+            self.assertTrue(result["gate_stale"])
+            self.assertEqual(result["gate_result"], "fail")
+            text = pathlib.Path(result["path"]).read_text(encoding="utf-8")
+            self.assertIn("latest check outcome=fail", text)
+            self.assertIn("c-fail (fail)", text)
+            self.assertNotIn("门禁通过，可按下方证据交付", text)
+
+            # 重新记录 pass 后恢复当前证据，不再因旧 fail 过期。
+            state.store(root).append(
+                state.EVIDENCE,
+                {
+                    "id": "c-pass",
+                    "kind": "check",
+                    "test_id": "check",
+                    "command": "manual",
+                    "outcome": "pass",
+                    "diff_sha256": "fp",
+                    "output_summary": "manual check passed again",
+                    "timestamp": 3,
+                },
+            )
+            result = build_report(root, fp)
+            self.assertFalse(result["gate_stale"])
+            self.assertEqual(result["gate_result"], "pass")
+            text = pathlib.Path(result["path"]).read_text(encoding="utf-8")
+            self.assertIn("c-pass (pass)", text)
+
     def test_tree_covers_maps_implementation_location(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)

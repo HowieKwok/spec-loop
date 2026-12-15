@@ -375,12 +375,14 @@ class SkillTest(unittest.TestCase):
         _, body = frontmatter(SKILL)
         self.assertIn("先写 `NEED_CONTEXT`", body)
 
-    def test_static_manual_not_presented_as_workaround(self):
+    def test_static_manual_check_entry_documented(self):
         contract = read(REF_DIR / "contract.md")
-        self.assertIn("当前没有生成 `kind=check` 证据", contract)
+        self.assertIn("evidence record --kind check", contract)
         self.assertNotIn("或用 `verification_mode=manual`", contract)
         self.assertNotRegex(contract, r"(?<!不要)用 `verification_mode=manual` 绕开")
-        self.assertIn("static/manual 目前没有", read(REF_DIR / "hook-protocol.md"))
+        hook = read(REF_DIR / "hook-protocol.md")
+        self.assertIn("evidence record --kind check", hook)
+        self.assertIn("review reset --yes --reason", hook)
 
     def test_hook_activation_accuracy(self):
         hook = read(REF_DIR / "hook-protocol.md")

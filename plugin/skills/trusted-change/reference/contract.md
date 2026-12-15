@@ -52,13 +52,13 @@ $SL contract set-red <evidence_id>
 - 修缺陷：先复现失败，Hook 会把失败的测试命令写进 evidence；用 `contract set-red <id>` 绑定。
 - 新增功能：先写红测试并运行；如果测试文件是本次新建，门禁的红证据顺序无法满足（红证据晚于首次编辑），契约设 `red_required=false`，但仍要保留红跑输出。
 - `verification_mode=test`：交付时必须有当前指纹下的 pass 证据。
-- `static|manual`：当前没有生成 `kind=check` 证据的 CLI/Hook 入口，gate 会因缺少证据而失败；在补齐入口前，请用 `verification_mode=test`，并把测试命令拆成单条简单命令。不能拿“看过代码”冒充测试通过。
+- `static|manual`：交付前用 `$SL evidence record --kind check --outcome pass|fail|unknown --summary "说明"` 记录当前指纹下的检查证据；summary 为空或只含空白会被拒绝。gate 只认最新一条 check 证据：必须是当前指纹下 `outcome=pass` 且说明非空；后续 `fail`/`unknown` 会覆盖更早的 pass，重新记录 pass 才恢复。不能拿“看过代码”冒充实测。
 
 ## 常见错误
 
 - `allowed_paths may not be empty`：至少写一个具体目录或文件。
 - `too broad`：不要写项目根、`**`、`*`。
-- `must be a single simple command`：把管道、`;`、`&&` 拆掉后重试；当前不要用 `verification_mode=manual` 绕开，因为 manual 还没有 check 证据入口。
+- `must be a single simple command`：把管道、`;`、`&&` 拆掉后重试；非测试任务用 `verification_mode=static|manual` 时必须记录 check 证据，不能没有任何说明就宣称通过。
 - `contract is not confirmed`：先 `contract confirm --yes`，否则 Hook 拒绝编辑。
 - `contract hash` 不符：不要手改契约；重新 `init`/`confirm`。
 
