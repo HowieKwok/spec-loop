@@ -17,9 +17,10 @@ def _cell(value):
 
 
 def _latest(items, command):
+    """只匹配 test 证据，与 gate 一致，避免 check 证据冒充。"""
     found = None
     for item in items:
-        if item.get("command") == command:
+        if item.get("kind") == "test" and item.get("command") == command:
             found = item
     return found
 

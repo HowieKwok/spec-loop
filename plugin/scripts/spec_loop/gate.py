@@ -22,9 +22,10 @@ def _gate_status(checks):
 
 
 def _latest_test(items, command):
+    """只匹配 test 证据，避免 check 证据（command=manual）冒充。"""
     found = None
     for item in items:
-        if item.get("command") == command:
+        if item.get("kind") == "test" and item.get("command") == command:
             found = item
     return found
 
@@ -169,8 +170,6 @@ def evaluate(root, mode, contract_value, fp, review, items, tree_value, audit_va
                 item = _latest_test(items, command)
                 if not item:
                     test_problems.append("%s: missing" % command)
-                elif item.get("kind") != "test":
-                    test_problems.append("%s: kind=%s" % (command, item.get("kind")))
                 elif item.get("outcome") != "pass":
                     test_problems.append("%s: %s" % (command, item.get("outcome")))
                 elif item.get("diff_sha256") != fp.get("diff_sha256"):

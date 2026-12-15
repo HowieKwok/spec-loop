@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from . import state
+from . import common, state
 from .mode import is_active
 
 VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|BLOCK)\s*$")
@@ -122,7 +122,7 @@ def record(root, text, agent_id=None, session_id=None, locked=False):
         return _record_locked(root, text, agent_id=agent_id, session_id=session_id)
 
 
-def _reset_locked(root, reason, actor=None, session_id=None):
+def _reset_locked(root, reason, actor=None, session_id=None, env=None):
     review = state.read_json(root, state.REVIEW)
     if not review:
         raise ReviewError("review.json not found")
@@ -195,22 +195,37 @@ def _reset_locked(root, reason, actor=None, session_id=None):
     updated["revision"] = int(review.get("revision") or 0) + 1
     try:
         state.store(root).write(state.REVIEW, updated)
-    except Exception:
+    except Exception as exc:
+        restore_error = None
         if moved:
             try:
                 backup.replace(old_text)
-            except OSError:
-                pass
+            except OSError as restore_exc:
+                restore_error = restore_exc
+                common.record_error(
+                    env,
+                    "REVIEW_RESET restore failed: %s; backup=%s\n"
+                    % (restore_exc, backup),
+                )
+        if restore_error is not None:
+            raise ReviewError(
+                "review reset write failed: %s; restore old review text failed: %s; backup=%s"
+                % (exc, restore_error, backup)
+            ) from exc
         raise
     if moved:
         try:
             backup.unlink()
-        except OSError:
-            pass
+        except OSError as exc:
+            common.record_error(
+                env,
+                "REVIEW_RESET backup cleanup failed: %s; backup=%s\n"
+                % (exc, backup),
+            )
     return updated
 
 
-def reset(root, reason=None, yes=False, actor=None, session_id=None):
+def reset(root, reason=None, yes=False, actor=None, session_id=None, env=None):
     """escalated/failed 审查显式重置；需新 bundle 与新审查。"""
     if not yes:
         raise ReviewError("review reset requires --yes after user confirmation")
@@ -227,7 +242,9 @@ def reset(root, reason=None, yes=False, actor=None, session_id=None):
     with state.store(root).locked("state", timeout=5.0) as got:
         if not got:
             raise ReviewError("state is busy; retry")
-        return _reset_locked(root, text, actor=actor, session_id=session_id)
+        return _reset_locked(
+            root, text, actor=actor, session_id=session_id, env=env
+        )
 
 
 def mark_failed(root, reason=None):

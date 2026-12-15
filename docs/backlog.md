@@ -63,6 +63,13 @@
 - `merge_audit` 写入 `agent_id` 与 `AUDIT_BINDING` 冻结的 `contract_hash`；绑定缺少 `contract_hash`（含锁超时无绑定）或审计期间契约变化直接标 stale/FAIL；树 gate、report、status 新鲜度与 bundle 树摘要要求 `semantic.contract_hash` 等于当前契约哈希，缺失或不匹配失败/stale 并提示重跑 tree-auditor；tree.status 将契约哈希不匹配计入 semantic_stale。
 - 新增 `tests/test_perf_baseline.py` 与 `docs/performance-baseline.md`：覆盖 20 节点×8 路径 checks、接近 256/128/64 KiB bundle、400 项 changed-set 指纹；硬上限与 `MAX_NODES`/`maxTurns` 不变。
 
+## 已处理（P1 边界小修）
+
+- 隔离 test 与 check 证据类型：`gate._latest_test` 与 `report._latest` 只匹配 `kind=test`，`test_commands` 含 `manual` 时不会拿 `kind=check` 证据当作 test 证据；gate `tests` 检查移除已不可达的 `kind=` 分支。
+- 失败编辑不写 ownership：`PostToolUseFailure` 的 Write/Edit 不写 edit 证据、不写 `ownership.json`/`ownership_conflicts.json`；`freeze` 对该事件标 `_spec_loop_skip_queue` 不入队；成功 `PostToolUse` 行为不变。
+- ownership 非普通文件 fail-closed：`_ownership_read` 用 `lstat` 区分“不存在”与“存在但非普通文件/不可读”，目录与符号链接（含悬空）对 worker PreToolUse 返回 ownership 错误并拒绝写入，main 不受影响。
+- `review reset` 可观测：备份删除失败按调用方 env 写 `errors.log`，`review.json` 写入失败且恢复旧 `review-text.md` 也失败时写错误日志并抛含备份名的 `ReviewError`；残留 `review-text.*.bak` 纳入 `state.archive_task` 归档。
+
 ## 待处理
 
 ### ownership / 性能剩余

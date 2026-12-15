@@ -23,6 +23,10 @@
 
 ### Fixed
 
+- gate/report 的 test 证据查找只匹配 `kind=test`，避免 `verification_mode=test` 且 `test_commands` 含 `manual` 时用 `kind=check` 证据冒充 test 证据。
+- `PostToolUseFailure` 的 Write/Edit 不再写 edit 证据、ownership 或冲突，且不入队；成功 `PostToolUse` 编辑行为不变。
+- `ownership.json` 存在但为目录或符号链接（含悬空）时对 worker PreToolUse fail-closed，不再误当作“无 ownership”放行；文件不存在仍视为无 ownership。
+- `review reset` 备份删除失败与旧文本恢复失败按调用方 env 写 `errors.log`；恢复失败抛含备份名的 `ReviewError`；残留 `review-text.*.bak` 随任务归档。
 - `trusted-change` CLI 回退链增加安装缓存与 `installed_plugins.json` 兜底；`CLAUDE_PLUGIN_ROOT` 不可用时不再直接停机。
 - PreToolUse shell 守卫把 `contract init --stdin-json` heredoc 中的 `forbidden_paths` 字面量误判为命令文本；现只豁免主会话单条受控 CLI 调用，且只接受单引号定界符 `<<'JSON'`；启动器路径需落在项目、插件根、缓存或安装清单内；未加引号/双引号定界符、尾随拼接、重定向、注释或引号内伪 heredoc 仍拒绝。
 - 修正 Hook 协议中 `source=clear` 与锁超时的歧义：clear 锁超时返回 `{}`、不改状态；锁超时活跃上下文仅适用于非 clear。

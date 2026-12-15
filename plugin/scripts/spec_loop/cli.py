@@ -371,6 +371,7 @@ def cmd_review_reset(args, env, stdout):
         yes=args.yes,
         actor=session or "cli",
         session_id=session,
+        env=env,
     )
     _print(stdout, result)
     return 0

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import time
 from pathlib import Path
 
@@ -832,10 +833,17 @@ def _ownership_key(payload, node_id=None):
 
 
 def _ownership_read(root):
-    """读取 ownership.json；返回 (dict, error)，损坏或非列表 fail-closed。"""
+    """读取 ownership.json；返回 (dict, error)，非普通文件/损坏/非列表 fail-closed。"""
     path = Path(state.store(root).path("ownership.json"))
-    if not path.is_file():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return {}, None
+    except OSError:
+        return None, "ownership.json 无法读取"
+    # 目录、符号链接（含悬空）等非普通文件不能当作“无 ownership”放行。
+    if not stat.S_ISREG(mode):
+        return None, "ownership.json 不是普通文件"
     try:
         ownership = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1280,7 +1288,9 @@ def _post_tool_use(payload, env, event):
         return {}
     tool = payload.get("tool_name")
     if tool in WRITE_TOOLS:
-        _record_edit(root, payload, env=env)
+        # 失败编辑未落盘：不写 edit 证据、不记 ownership/冲突。
+        if event == "PostToolUse":
+            _record_edit(root, payload, env=env)
     elif tool in SHELL_TOOLS:
         _record_test(root, payload, failure=event == "PostToolUseFailure")
         if event == "PostToolUse":
@@ -1524,6 +1534,10 @@ def _queue_safe(payload, root, mode):
     value = dict(payload)
     value["_spec_loop_task_id"] = mode.get("task_id")
     if tool in WRITE_TOOLS:
+        if payload.get("hook_event_name") == "PostToolUseFailure":
+            # 失败编辑不入队，避免排空时再走所有权/证据逻辑。
+            value["_spec_loop_skip_queue"] = True
+            return value
         tool_input = payload.get("tool_input") or {}
         value["tool_input"] = {
             key: tool_input[key]

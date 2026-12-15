@@ -120,6 +120,8 @@ def archive_task(root):
             targets.append(directory / extra)
     try:
         targets.extend(directory.glob("ownership_conflicts.json.corrupt*"))
+        # 审查重置遗留的文本备份也随任务归档，不留在活动状态目录。
+        targets.extend(directory.glob("review-text.*.bak"))
     except OSError:
         pass
     if not targets:
