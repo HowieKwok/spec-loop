@@ -4,6 +4,7 @@
 
 ### Added
 
+- `docs/performance-baseline.md` 增加真实 git 仓库全量变更指纹 profile（20/400 文件、4/16 KB）：记录 git status、HEAD、sha256 哈希与全量耗时分解；结论为暂不做哈希缓存、不提高上限，合并 `git status --porcelain=v2 --branch` 列为后续可选优化。
 - `trusted-change` 技能正文与四份 reference：契约、审查包、交付与 Hook 协议。
 - `adversarial-reviewer` 只读审查契约：bundle 优先、`REVIEWED_BUNDLE_SHA256` 回显、`VERDICT` 与 `NEED_CONTEXT` 输出。
 - `/spec-loop:preflight` 命令正文：手动触发、只评审方案、不写状态。

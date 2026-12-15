@@ -81,11 +81,15 @@
 - `_record_shell_ownership` 在无实际可记录路径时提前返回，不再为不可解析目标（如 `cp -r bigdir $DEST`）写截断日志；超长预计算列表截断日志保留。
 - 文档明确 200 条上限为单事件上限，`ownership.json` 累计可随历史增长；测试改为断言排水后新增一条 test 证据（kind/command/outcome），新增测试命令+不可解析写入与直接处理不可解析截断目录用例。
 
+## 已处理（P2 第6条 profile）
+
+- 对真实 git 仓库（20/400 变更文件 × 4/16 KB）profile `fingerprint.code_fingerprint`：20 文件 0.097s（两次 git 子进程约 92%，哈希 0.004s），400 文件 0.188s（git 子进程 59%，哈希 40%）；数据与结论写入 `docs/performance-baseline.md`。
+- 结论：暂不引入文件哈希缓存（常规仅省 0.004s，400 文件最多 0.076s，且 mtime/size 缓存有失效风险）；不合并 git 调用（`status --porcelain=v2 --branch` 可省约 0.043s/次，列为后续可选优化）；不提高上限。
+
 ## 待处理
 
 ### ownership / 性能剩余
 
 - PreToolUse 的 ownership 读取仍是锁外检查，两个 worker 首次并发写同一路径时存在 TOCTOU 窗口；节点路径全树互斥是主保证，ownership 只作第二道防线。
 - 任意脚本或未知 shell 命令的写入不追踪 ownership；需要时由主会话改用可识别命令或人工核对。
-- 每次编辑仍重算全量变更指纹；已有基准但未优化。
 - 树 20 节点、diff 256 KiB、审查 2 轮等上限未提供分阶段或可配置路径。
